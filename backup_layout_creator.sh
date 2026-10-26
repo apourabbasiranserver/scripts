@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+# shellcheck disable=SC2034 # Consumed by loader.sh after it is sourced.
+TSL3_SCRIPT_NAME="backup_layout_creator"
 TSL3_LOADER_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh"
 TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL") \
     || { echo "ERROR: cannot download the TSL3 loader" >&2; exit 3; }
@@ -480,6 +482,11 @@ main() {
         if [[ "$DRY_RUN" == "true" ]]; then
             echo_notice "[DRY-RUN] Would create DirectAdmin user '${USERNAME}' with package '${SELECTED_PACKAGE}' and domain '${DOMAIN}'."
         else
+            if [[ "$PASSWORD_GENERATED" == "true" && "${SILENT_MODE:-false}" == "true" ]]; then
+                echo_error "SILENT_MODE=true would suppress the generated password. Refusing to create an account whose password cannot be displayed."
+                return "$TSL3_EXIT_ERROR"
+            fi
+
             echo_warning "This will create a DirectAdmin account and remove default mail directories if present."
             if [[ "$SKIP_CONFIRMATION" != "true" ]]; then
                 if [[ ! -t 0 ]]; then
@@ -497,6 +504,9 @@ main() {
                 return "$TSL3_EXIT_ERROR"
             fi
             echo_success "DirectAdmin user created."
+            if [[ "$PASSWORD_GENERATED" == "true" ]]; then
+                echo_no_log "Password    : ${PASSWORD}"
+            fi
         fi
     fi
 
@@ -518,12 +528,8 @@ main() {
     echo_info "Server/User : ${USERNAME}"
     echo_info "Domain      : ${DOMAIN}"
     echo_info "Home        : ${USER_HOME}"
-    if [[ -n "$PASSWORD" ]]; then
-        if [[ "$PASSWORD_GENERATED" == "true" ]]; then
-            echo_no_log "Password    : ${PASSWORD}"
-        else
-            echo_info "Password    : [provided through BACKUP_USER_PASSWORD]"
-        fi
+    if [[ -n "$PASSWORD" && "$PASSWORD_GENERATED" != "true" && "$PASSWORD" == "${BACKUP_USER_PASSWORD:-}" ]]; then
+        echo_info "Password    : [provided through BACKUP_USER_PASSWORD]"
     fi
     log_separator
     return "$TSL3_EXIT_OK"

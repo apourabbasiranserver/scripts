@@ -7,7 +7,15 @@ description: Standards and audit process for Tech Support L3 Bash scripts - writ
 
 Official standard for the Tech Support L3 team. It covers writing new scripts, auditing existing ones, fixing them, and the final decision (PASS / REVIEW / REJECT).
 
-Scripts live in `https://git.greenweb.ir/tsl3/scripts`. Support files live in the `files/` folder of the same repo.
+Repository: `https://git.greenweb.ir/tsl3/scripts`
+
+| Path | Content |
+|---|---|
+| `/` (root) | Scripts |
+| `lib/loader.sh` | The official loader (the only loader allowed) |
+| `files/` | Support files used by scripts |
+
+Raw base URL: `https://git.greenweb.ir/tsl3/scripts/-/raw/main/`
 
 Scripts are usually executed **remotely** (`curl ... | bash` or `bash <(curl ...)`), so every rule below must work without a local copy of the script.
 
@@ -16,16 +24,50 @@ Scripts are usually executed **remotely** (`curl ... | bash` or `bash <(curl ...
 Order is fixed:
 
 ```text
-Shebang -> Loader -> log_start -> Header -> Argument parsing -> Validation -> Execution
+Shebang -> Script identity -> Loader -> log_start -> Header -> Argument parsing -> Validation -> Execution
 ```
 
 Rules:
 
 - Shebang is `#!/usr/bin/env bash`.
-- The loader is sourced right after the shebang, then `log_start` is called.
+- Declare `TSL3_SCRIPT_NAME` immediately after the shebang, before loading the loader. Its value must be the script filename without the `.sh` suffix and must match the `Script` header field. This explicit identity is required for correct log names during remote execution.
+- The loader is loaded immediately after this identity declaration with the **standard bootstrap block** below, then `log_start` is called.
 - Never reimplement anything the loader already provides (logging, root check, panel/OS/web server detection, IP validation, binary check, file download, dry-run). Reimplementation is **CRITICAL**.
-- Never assume a loader function exists. Read `loader.sh` first and use only what is defined there.
+- Never assume a loader function exists. Read `lib/loader.sh` first and use only what is defined there. If the file cannot be fetched (the Git server may block automated access), ask the user to provide it instead of guessing.
 - `set -euo pipefail` is **not mandatory**. If a script uses it, it must be deliberate, and the script must still log failures through `echo_error` (the loader traps `EXIT`). Unchecked critical commands in scripts without `set -e` are a finding (MEDIUM).
+
+### Standard bootstrap block
+
+Every script starts with exactly this block (only the shebang line comes before it):
+
+```bash
+#!/usr/bin/env bash
+
+# Set this to the script filename without the .sh suffix.
+# shellcheck disable=SC2034 # Consumed by loader.sh after it is sourced.
+TSL3_SCRIPT_NAME="<script_name>"
+TSL3_LOADER_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh"
+TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL") \
+    || { echo "ERROR: cannot download the TSL3 loader" >&2; exit 3; }
+# shellcheck disable=SC1090
+source /dev/stdin <<< "$TSL3_LOADER_SRC"
+log_start
+```
+
+Why this form and not `source <(curl ...)`:
+
+- With `source <(curl ...)` a failed download gives an empty file, `source` succeeds, and the script keeps running without any loader function. The block above stops with exit code 3 instead.
+- It does not use `eval`.
+- It works the same for local runs, `bash <(curl ...)` and `curl ... | bash`.
+- `TSL3_SCRIPT_NAME` is mandatory because `$0` is not a reliable filename during remote execution. The loader validates this value and uses it for both the log filename and start/end messages. For example, `TSL3_SCRIPT_NAME="create_backup_user"` produces `create_backup_user_YYYY-MM-DD_HH-MM-SS.log` rather than `remote_script_...`.
+- The script identity declaration is the only permitted script-specific variable before the loader; it is part of the official bootstrap block.
+
+Rules:
+
+- This is the only place where plain `echo` to stderr is allowed before the loader exists.
+- Any other way of loading the loader (copy of the loader inside the script, a different URL, a local path) is **CRITICAL**, because the script would not match the official logging, exit codes and helpers.
+- Omitting `TSL3_SCRIPT_NAME`, or setting it to a value that does not match the script filename/header, is **MEDIUM** because logs may be mislabeled or fall back to `remote_script`.
+- Security note: the loader runs with the privileges of whoever runs the script (often root), so write access to `main` is effectively remote code execution on all servers. Keep branch protection on `main` and require review for `lib/loader.sh`. For sensitive scripts, replace `main` in the URL with a tag (for example `v1.0.1`) to pin the loader version.
 
 ## 2. Header (required in every script)
 
@@ -36,7 +78,7 @@ There is no README per script, so the header is the documentation. All fields be
 # ==========================================================
 # Script      : <file name>
 # Description : <what it does, 1-3 lines>
-# Team        : TechSupport L3
+# Team        : Tech Support L3
 # Author      : <AUTHOR_NAME>
 # Version     : <MAJOR.MINOR.PATCH>
 # Usage       : <command line with all options>
@@ -44,10 +86,11 @@ There is no README per script, so the header is the documentation. All fields be
 # Requires    : <binaries, root or not, control panel, OS>
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
 # Files       : <files fetched from files/ folder, or "none"> (optional)
+# Changelog   : see git history
 # ==========================================================
 ```
 
-- `Team` is always the fixed text `TechSupport L3`.
+- `Team` is always the fixed text `Tech Support L3`.
 - `Author` is a real name, never a placeholder.
 - `Version` is Semantic Versioning (`1.2.0`). Bump MAJOR for breaking changes in options or behavior, MINOR for new features, PATCH for fixes. The version must be defined as a variable (`SCRIPT_VERSION="1.2.0"`), matched with the header, and printed by `-V` / `--version` and logged at start via `echo_info`.
 - The changelog is taken from git, so do not duplicate it in the file.
@@ -62,7 +105,8 @@ Missing header, missing Author or missing Version is **HIGH**. Header version di
 - Technical details that do not belong on the terminal go to `echo_log_only`.
 - Levels: ERROR, WARNING, INFO, NOTICE, TRACE, SUCCESS, MESSAGE. Use ERROR only for real failures.
 - `-v` / `--verbose` is optional; when present, it enables `echo_trace` output.
-- Logs are written to `/var/log/IO_LOG/tsl3/` (falls back to `/tmp/tsl3/logs` for non-root runs).
+- Logs are written to `/var/log/IO_LOG/tsl3/`. For non-root runs, where that directory is not writable, the loader falls back to `/tmp/tsl3_<uid>/logs`.
+- The log filename must start with the declared script name, not `remote_script`, for all scripts that follow the current bootstrap standard.
 - Never log secrets (passwords, tokens, API keys, full cookies). Secret in log is **CRITICAL**.
 - Do not call `log_end` manually; the loader traps `EXIT`.
 
@@ -104,7 +148,7 @@ Deleting, overwriting, truncating, restarting services, killing processes, chang
 
 ## 7. Temporary files
 
-- Directory is `/tmp/tsl3/` (created by the loader).
+- Directory is `$TSL3_TMP_DIR` (`/tmp/tsl3/`, or `/tmp/tsl3_<uid>/` for a non-root user), created by the loader. Never hardcode the path, always use the variable.
 - Create files with `mktemp "${TSL3_TMP_DIR}/${SCRIPT_NAME}.XXXXXX"`.
 - Always remove temp files with `trap` cleanup. Predictable temp names are **MEDIUM**.
 
@@ -144,7 +188,7 @@ fetch_file "tool.sh" "${TSL3_TMP_DIR}/tool.sh" "<sha256>"
 ## 10. Style
 
 - Constants are UPPER_CASE, locals are lower_case, functions are snake_case.
-- Script-specific globals must not collide with the loader's (`SCRIPT_NAME`, `LOG_FILE`, `TSL3_*`, `COLOR_*`).
+- Script-specific globals must not collide with the loader's (`SCRIPT_NAME`, `LOG_FILE`, `TSL3_*`, `COLOR_*`), except for the required `TSL3_SCRIPT_NAME` declaration in the standard bootstrap block.
 - Put logic in functions and use a `main` function called at the end with `"$@"`.
 - Support remote execution: do not depend on `$0`, the script directory, or files next to the script.
 
@@ -164,7 +208,7 @@ A script cannot get PASS from code reading alone. Run the relevant tests on a sa
 
 Minimum, when relevant: Happy Path, Invalid Input, Missing Dependency, Permission Failure, `--help`, `--version`, `--dry-run` (for destructive scripts).
 
-Add when relevant: Empty Input, Boundary Values, Network Failure, Command Failure, Unexpected Output, Repeated Execution, Concurrent Execution, Service Unavailable, Missing Configuration, Corrupt Input, Remote Execution (`curl | bash` style).
+Add when relevant: Empty Input, Boundary Values, Network Failure, Command Failure, Unexpected Output, Repeated Execution, Concurrent Execution, Service Unavailable, Missing Configuration, Corrupt Input, Remote Execution (`curl | bash` style), and verification that the log filename starts with `TSL3_SCRIPT_NAME`.
 
 Record each test with: Test, Command, Input, Expected, Actual, Exit Code, Terminal Result, Log Result, Status.
 
@@ -208,7 +252,7 @@ After any correction, the **whole** final version is audited again (static, secu
 Agent rules:
 
 1. Understand requirements.
-2. Read `loader.sh` and list available functions.
+2. Read `lib/loader.sh` and list available functions.
 3. Design, then implement.
 4. Audit, run ShellCheck, run tests.
 5. Fix and re-audit fully.

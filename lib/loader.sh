@@ -3,7 +3,7 @@
 # ==========================================================
 # Tech Support L3 - Loader Library (loader.sh)
 # Team    : Tech Support L3
-# Version : 1.0.1
+# Version : 1.0.2
 # Location: https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh
 # Purpose : Shared logging, helpers and error handling for
 #           all TSL3 Bash scripts. Load it right after the
@@ -12,7 +12,9 @@
 # ==========================================================
 
 # -------------- GLOBALS --------------
-SCRIPT_NAME=$(basename "$0" .sh)
+# TSL3_SCRIPT_NAME is declared by each script before loading this file.
+# This is necessary because remote execution may make $0 equal to bash or /dev/fd/*.
+SCRIPT_NAME="${TSL3_SCRIPT_NAME:-$(basename "$0" .sh)}"
 RUN_TIME=$(date +'%Y-%m-%d_%H-%M-%S')
 CURRENT_USER=$(whoami)
 PROCESS_PID=$$
@@ -119,8 +121,18 @@ log_separator() {
 # Description : Must be called right after sourcing the loader. Resolves a
 #               usable script name (also for remote execution) and starts logging.
 log_start() {
-    # Remote execution (curl | bash, bash <(curl ...)) has no real script name
-    if [[ -z "${SCRIPT_NAME:-}" ]] || [[ "$SCRIPT_NAME" =~ ^[0-9]+$ ]] \
+    local invalid_script_name="false"
+
+    # Prefer the explicit script identity supplied before sourcing the loader.
+    # Validate it before using it in a log path; otherwise fall back to $0.
+    if [[ -n "${TSL3_SCRIPT_NAME:-}" ]]; then
+        if [[ "$TSL3_SCRIPT_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+            SCRIPT_NAME="$TSL3_SCRIPT_NAME"
+        else
+            SCRIPT_NAME="remote_script"
+            invalid_script_name="true"
+        fi
+    elif [[ -z "${SCRIPT_NAME:-}" ]] || [[ "$SCRIPT_NAME" =~ ^[0-9]+$ ]] \
         || [[ "$SCRIPT_NAME" =~ ^/dev/fd ]] || [[ "$SCRIPT_NAME" =~ ^(bash|sh|stdin|-bash)$ ]]; then
         SCRIPT_NAME="remote_script"
     fi
@@ -129,6 +141,9 @@ log_start() {
     LOG_FILE="${TSL3_LOG_DIR}/${SCRIPT_NAME}_${RUN_TIME}.log"
     touch "$LOG_FILE" 2>/dev/null || true
 
+    if [[ "$invalid_script_name" == "true" ]]; then
+        echo_warning "Invalid TSL3_SCRIPT_NAME; using remote_script for log naming."
+    fi
     echo_info "[${SCRIPT_NAME}] script started by user [${CURRENT_USER}] with PID [${PROCESS_PID}]"
     echo_log_only "Log file: ${LOG_FILE}"
 }
