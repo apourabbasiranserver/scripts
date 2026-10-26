@@ -44,12 +44,10 @@ Every script starts with exactly this block (only the shebang line comes before 
 #!/usr/bin/env bash
 
 # Set this to the script filename without the .sh suffix.
-# shellcheck disable=SC2034 # Consumed by loader.sh after it is sourced.
 TSL3_SCRIPT_NAME="<script_name>"
 TSL3_LOADER_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh"
 TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL") \
     || { echo "ERROR: cannot download the TSL3 loader" >&2; exit 3; }
-# shellcheck disable=SC1090
 source /dev/stdin <<< "$TSL3_LOADER_SRC"
 log_start
 ```
@@ -86,7 +84,6 @@ There is no README per script, so the header is the documentation. All fields be
 # Requires    : <binaries, root or not, control panel, OS>
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
 # Files       : <files fetched from files/ folder, or "none"> (optional)
-# Changelog   : see git history
 # ==========================================================
 ```
 
@@ -106,8 +103,8 @@ Missing header, missing Author or missing Version is **HIGH**. Header version di
 - Levels: ERROR, WARNING, INFO, NOTICE, TRACE, SUCCESS, MESSAGE. Use ERROR only for real failures.
 - `-v` / `--verbose` is optional; when present, it enables `echo_trace` output.
 - Logs are written to `/var/log/IO_LOG/tsl3/`. For non-root runs, where that directory is not writable, the loader falls back to `/tmp/tsl3_<uid>/logs`.
-- The log filename must start with the declared script name, not `remote_script`, for all scripts that follow the current bootstrap standard.
-- Never log secrets (passwords, tokens, API keys, full cookies). Secret in log is **CRITICAL**.
+- The log filename must start with the declared script name for all scripts that follow the current bootstrap standard.
+- Never log secrets (passwords, tokens, API keys, full cookies). Secret in log is **CRITICAL**. Use `echo_no_log` instead.
 - Do not call `log_end` manually; the loader traps `EXIT`.
 
 ## 4. Error handling and exit codes
@@ -157,7 +154,7 @@ Deleting, overwriting, truncating, restarting services, killing processes, chang
 - HTTPS only. Every `curl` has `--connect-timeout` and `--max-time`; every `wget` has `--timeout`.
 
 ```bash
-curl -fsS --connect-timeout 10 --max-time 30 "https://example.com"
+curl -fsS --connect-timeout 10 --max-time 10 "https://example.com"
 ```
 
 - Support files are uploaded to the public `files/` folder of the repo. Use the loader function, not a custom download:
