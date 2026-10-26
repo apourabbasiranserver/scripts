@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+
+# ==========================================================
+# Tech Support L3 - Loader Library (loader.sh)
+# Team    : Tech Support L3
+# Version : 1.0.0
+# Purpose : Shared logging, helpers and error handling for
+#           all TSL3 Bash scripts. Source it right after the
+#           shebang, then call log_start.
+# ==========================================================
+
+# -------------- GLOBALS --------------
+SCRIPT_NAME=$(basename "$0" .sh)
+RUN_TIME=$(date +'%Y-%m-%d_%H-%M-%S')
+CURRENT_USER=$(whoami)
+PROCESS_PID=$$
+TSL3_START_EPOCH=$(date +%s)
+
+# Standard exit codes (used by the scripts that source this loader)
+# shellcheck disable=SC2034
+TSL3_EXIT_OK=0
+# shellcheck disable=SC2034
+TSL3_EXIT_ERROR=1
+# shellcheck disable=SC2034
+TSL3_EXIT_USAGE=2
+TSL3_EXIT_DEPENDENCY=3
+# shellcheck disable=SC2034
+TSL3_EXIT_PERMISSION=4
+
+# Directories and remote files location (public repo, "files" folder)
+TSL3_LOG_DIR="/var/log/IO_LOG/tsl3"
+TSL3_TMP_DIR="/tmp/tsl3"
+TSL3_FILES_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/files"
+
+SILENT_MODE=${SILENT_MODE:-false}
+TSL3_DRY_RUN=${TSL3_DRY_RUN:-false}
+
+# Create directories; fall back to /tmp when /var/log is not writable (non-root run)
+mkdir -p "$TSL3_LOG_DIR" "$TSL3_TMP_DIR" 2>/dev/null
+# A directory created earlier by another user (e.g. root) is not usable: use a per-user one
+if [[ ! -w "$TSL3_TMP_DIR" ]]; then
+    TSL3_TMP_DIR="/tmp/tsl3_$(id -u)"
+    mkdir -p "$TSL3_TMP_DIR" 2>/dev/null
+fi
+chmod 700 "$TSL3_TMP_DIR" 2>/dev/null
+if [[ ! -w "$TSL3_LOG_DIR" ]]; then
+    TSL3_LOG_DIR="${TSL3_TMP_DIR}/logs"
+    mkdir -p "$TSL3_LOG_DIR" 2>/dev/null
+fi
+LOG_FILE="${TSL3_LOG_DIR}/${SCRIPT_NAME}_${RUN_TIME}.log"
+
+# -------------- LOGGER --------------
+COLOR_RESET="\e[0m"
+COLOR_RED="\e[31m"
+COLOR_GREEN="\e[32m"
+COLOR_YELLOW="\e[33m"
+COLOR_BLUE="\e[34m"
+COLOR_MAGENTA="\e[35m"
+COLOR_CYAN="\e[36m"
+COLOR_WHITE="\e[37m"
+
+# Function    : log_message
+# Description : Writes a timestamped entry to the log file and, unless
+#               SILENT_MODE=true, to the terminal.
+# Arguments   : $1 - level name, $2 - color code, $3.. - message
+log_message() {
+    local level_name="$1"
+    local color_code="$2"
+    shift 2
+    local timestamp aligned_level log_entry
+    printf -v timestamp '%(%Y-%m-%d %H:%M:%S)T' -1
+    printf -v aligned_level '%-7s' "$level_name"
+    log_entry="[${timestamp}] [${aligned_level}] - $*"
+
+    echo "$log_entry" 2>/dev/null >> "$LOG_FILE"
+
+    if [[ "$SILENT_MODE" != "true" ]]; then
+        echo -e "${color_code}${log_entry}${COLOR_RESET}"
+    fi
+}
+
+echo_error()   { log_message "ERROR"   "$COLOR_RED"     "$@"; }
+echo_success() { log_message "SUCCESS" "$COLOR_GREEN"   "$@"; }
+echo_warning() { log_message "WARNING" "$COLOR_YELLOW"  "$@"; }
+echo_info()    { log_message "INFO"    "$COLOR_BLUE"    "$@"; }
+echo_notice()  { log_message "NOTICE"  "$COLOR_CYAN"    "$@"; }
+echo_trace()   { log_message "TRACE"   "$COLOR_MAGENTA" "$@"; }
+echo_message() { log_message "MESSAGE" "$COLOR_WHITE"   "$@"; }
+
+# Terminal only, nothing is written to the log file
+echo_no_log() {
+    local timestamp
+    printf -v timestamp '%(%Y-%m-%d %H:%M:%S)T' -1
+    if [[ "$SILENT_MODE" != "true" ]]; then
+        echo -e "${COLOR_WHITE}[${timestamp}] [NO_LOG ] - $*${COLOR_RESET}"
+    fi
+}
+
+# Log file only, nothing is printed to the terminal
+echo_log_only() {
+    local timestamp
+    printf -v timestamp '%(%Y-%m-%d %H:%M:%S)T' -1
+    echo "[${timestamp}] [LOG_ONLY] - $*" 2>/dev/null >> "$LOG_FILE"
+}
+
+log_separator() {
+    local separator="----------------------------------------"
+    local timestamp
+    printf -v timestamp '%(%Y-%m-%d %H:%M:%S)T' -1
+    echo "[${timestamp}] ${separator}" 2>/dev/null >> "$LOG_FILE"
+    if [[ "$SILENT_MODE" != "true" ]]; then
+        echo -e "${COLOR_CYAN}${separator}${COLOR_RESET}"
+    fi
+}
+
+# Function    : log_start
+# Description : Must be called right after sourcing the loader. Resolves a
+#               usable script name (also for remote execution) and starts logging.
+log_start() {
+    # Remote execution (curl | bash, bash <(curl ...)) has no real script name
+    if [[ -z "${SCRIPT_NAME:-}" ]] || [[ "$SCRIPT_NAME" =~ ^[0-9]+$ ]] \
+        || [[ "$SCRIPT_NAME" =~ ^/dev/fd ]] || [[ "$SCRIPT_NAME" =~ ^(bash|sh|stdin|-bash)$ ]]; then
+        SCRIPT_NAME="remote_script"
+    fi
+
+    RUN_TIME=$(date +'%Y-%m-%d_%H-%M-%S')
+    LOG_FILE="${TSL3_LOG_DIR}/${SCRIPT_NAME}_${RUN_TIME}.log"
+    touch "$LOG_FILE" 2>/dev/null || true
+
+    echo_info "[${SCRIPT_NAME}] script started by user [${CURRENT_USER}] with PID [${PROCESS_PID}]"
+    echo_log_only "Log file: ${LOG_FILE}"
+}
+
+# Function    : log_end
+# Description : Logs the final result with duration. Runs automatically on EXIT.
+# Arguments   : $1 - exit code of the script
+log_end() {
+    local exit_code="${1:-0}"
+    local duration=$(( $(date +%s) - TSL3_START_EPOCH ))
+    if [[ $exit_code -eq 0 ]]; then
+        echo_success "[${SCRIPT_NAME}] script completed successfully (${duration}s)."
+    else
+        echo_error "[${SCRIPT_NAME}] script failed with exit code: ${exit_code} (${duration}s)"
+    fi
+}
+
+trap 'log_end $?' EXIT
+
+# -------------- HELPERS --------------
+is_root() {
+    [[ $(id -u) -eq 0 ]]
+}
+
+require_root() {
+    if ! is_root; then
+        echo_error "This script must be run as root!"
+        return 1
+    fi
+    return 0
+}
+
+get_control_panel() {
+    if [[ -d "/usr/local/cpanel" ]]; then
+        echo "cpanel"
+    elif [[ -d "/usr/local/directadmin" ]]; then
+        echo "directadmin"
+    else
+        echo "none"
+    fi
+}
+
+is_cpanel() {
+    [[ $(get_control_panel) == "cpanel" ]]
+}
+
+is_directadmin() {
+    [[ $(get_control_panel) == "directadmin" ]]
+}
+
+get_os_distro() {
+    if [[ -f /etc/os-release ]]; then
+        grep -E '^ID=' /etc/os-release | cut -d'=' -f2 | tr -d '"'
+    else
+        echo "unknown"
+    fi
+}
+
+# Prints the OS version (e.g. 8.10 or 9.4), or "unknown"
+check_os_version() {
+    if [[ -f /etc/os-release ]]; then
+        grep -E '^VERSION_ID=' /etc/os-release | cut -d'=' -f2 | tr -d '"'
+    else
+        echo "unknown"
+    fi
+}
+
+# Function    : check_uptime
+# Description : Prints server uptime in a human readable form (e.g. "3d 4h 12m").
+# Arguments   : $1 - optional "--seconds" to print raw seconds instead
+# Returns     : 0 on success, 1 if /proc/uptime is not readable
+check_uptime() {
+    local up_seconds days hours minutes
+    [[ -r /proc/uptime ]] || return 1
+    read -r up_seconds _ < /proc/uptime
+    up_seconds=${up_seconds%.*}
+    if [[ "${1:-}" == "--seconds" ]]; then
+        echo "$up_seconds"
+        return 0
+    fi
+    days=$(( up_seconds / 86400 ))
+    hours=$(( (up_seconds % 86400) / 3600 ))
+    minutes=$(( (up_seconds % 3600) / 60 ))
+    echo "${days}d ${hours}h ${minutes}m"
+}
+
+is_cloudlinux() {
+    [[ $(get_os_distro) == "cloudlinux" ]]
+}
+
+check_regex() {
+    local input="$1"
+    local pattern="$2"
+    if [[ -z "${input// }" ]]; then
+        return 1
+    fi
+    [[ "$input" =~ $pattern ]]
+}
+
+check_ip() {
+    local ip="$1"
+    local ip_regex="^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$"
+    check_regex "$ip" "$ip_regex"
+}
+
+get_web_server() {
+    if [[ -d "/usr/local/lsws" ]] || pgrep -x "lshttpd" >/dev/null; then
+        echo "litespeed"
+    elif pgrep -x "nginx" >/dev/null; then
+        echo "nginx"
+    elif pgrep -x "httpd" >/dev/null || pgrep -x "apache2" >/dev/null; then
+        echo "apache"
+    else
+        echo "unknown"
+    fi
+}
+
+check_binary() {
+    local cmd="$1"
+    command -v "$cmd" >/dev/null 2>&1
+}
+
+is_cagefs_enabled() {
+    if check_binary "cagefsctl"; then
+        cagefsctl --status >/dev/null 2>&1
+        return $?
+    fi
+    return 1
+}
+
+# Function    : run_or_dry
+# Description : Runs a command, or only logs it when TSL3_DRY_RUN=true.
+#               Use it for every destructive action (delete, restart, overwrite).
+# Arguments   : command and its arguments (no eval, no string commands)
+run_or_dry() {
+    if [[ "$TSL3_DRY_RUN" == "true" ]]; then
+        echo_notice "[DRY-RUN] $*"
+        return 0
+    fi
+    "$@"
+}
+
+# Function    : fetch_file
+# Description : Downloads a file from the public "files" folder of the TSL3 repo.
+# Arguments   : $1 - file name (no path), $2 - destination path,
+#               $3 - optional expected sha256 (recommended for anything executed or sourced)
+# Returns     : 0 on success, TSL3_EXIT_DEPENDENCY if curl/sha256sum is missing, 1 otherwise
+fetch_file() {
+    local name="$1"
+    local dest="$2"
+    local expected_sha="${3:-}"
+    local actual_sha
+
+    if ! [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; then
+        echo_error "fetch_file: invalid file name [${name}]"
+        return 1
+    fi
+    if ! check_binary curl; then
+        echo_error "fetch_file: curl is not installed"
+        return "$TSL3_EXIT_DEPENDENCY"
+    fi
+    if ! curl -fsS --connect-timeout 10 --max-time 60 -o "$dest" "${TSL3_FILES_URL}/${name}"; then
+        echo_error "fetch_file: download failed for [${name}]"
+        rm -f "$dest"
+        return 1
+    fi
+    if [[ -n "$expected_sha" ]]; then
+        if ! check_binary sha256sum; then
+            echo_error "fetch_file: sha256sum is not installed"
+            rm -f "$dest"
+            return "$TSL3_EXIT_DEPENDENCY"
+        fi
+        actual_sha=$(sha256sum "$dest" | cut -d' ' -f1)
+        if [[ "$actual_sha" != "$expected_sha" ]]; then
+            echo_error "fetch_file: checksum mismatch for [${name}]"
+            rm -f "$dest"
+            return 1
+        fi
+    fi
+    echo_log_only "fetch_file: downloaded [${name}] to [${dest}]"
+    return 0
+}
