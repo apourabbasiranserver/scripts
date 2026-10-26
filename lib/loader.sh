@@ -3,10 +3,12 @@
 # ==========================================================
 # Tech Support L3 - Loader Library (loader.sh)
 # Team    : Tech Support L3
-# Version : 1.0.0
+# Version : 1.0.1
+# Location: https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh
 # Purpose : Shared logging, helpers and error handling for
-#           all TSL3 Bash scripts. Source it right after the
-#           shebang, then call log_start.
+#           all TSL3 Bash scripts. Load it right after the
+#           shebang using the standard bootstrap block from the
+#           tsl3_scripting_standards skill, then call log_start.
 # ==========================================================
 
 # -------------- GLOBALS --------------
