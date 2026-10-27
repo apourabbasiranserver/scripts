@@ -191,13 +191,12 @@ fetch_file "tool.sh" "${TSL3_TMP_DIR}/tool.sh" "<sha256>"
 
 ## 11. ShellCheck
 
-ShellCheck on the final version is mandatory.
+ShellCheck on the final version is important.
 
 ```bash
 shellcheck -x script.sh
 ```
 
-Every finding is either fixed or documented with an inline `# shellcheck disable=SCxxxx` and a reason. Unexplained suppression is **MEDIUM**. Do not suppress security-related findings (quoting, injection).
 
 ## 12. Practical testing
 

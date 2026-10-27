@@ -1,27 +1,28 @@
 #!/usr/bin/env bash
 
-# shellcheck disable=SC2034 # Consumed by loader.sh after it is sourced.
+
 TSL3_SCRIPT_NAME="backup_layout_creator"
 TSL3_LOADER_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh"
 TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL") \
     || { echo "ERROR: cannot download the TSL3 loader" >&2; exit 3; }
-# shellcheck disable=SC1090
 source /dev/stdin <<< "$TSL3_LOADER_SRC"
 log_start
 
 # ==========================================================
-# Script      : create_backup_user.sh
+# Script      : backup_layout_creator.sh
 # Description : Creates a DirectAdmin backup account for a source server and
 #               reconciles its standard backup directory layout.
 # Team        : Tech Support L3
 # Author      : sh.rahimpour
-# Version     : 2.0.0
-# Usage       : create_backup_user.sh SERVER [--package=NAME] [--domain=FQDN]
-#               [--dry-run] [--yes] [-h|--help] [-V|--version]
+# Version     : 2.0.1
+# Usage       : backup_layout_creator.sh SERVER [--package=NAME] [--domain=FQDN]
+#               [--dry-run] [--yes] [-v|--verbose] [-h|--help] [-V|--version]
 # Options     : --package=NAME  DirectAdmin package; interactive menu if omitted
 #               --domain=FQDN   Account domain; defaults to SERVER.RESELLER.com
 #               --dry-run       Show intended changes without modifying the host
-#               --yes           Skip confirmation before deleting default folders
+#               --yes           Skip confirmation before creating the account and
+#                               deleting default folders
+#               -v, --verbose   Enable trace messages
 #               -h, --help      Show usage
 #               -V, --version   Show script version
 # Requires    : root, DirectAdmin, curl, da, getent, id, awk, grep, cut,
@@ -33,7 +34,7 @@ log_start
 
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.0.0"
+SCRIPT_VERSION="2.0.1"
 
 # -------------- CONSTANTS / GLOBAL VARIABLES --------------
 HOSTNAME_S="$(hostname -s)"
@@ -145,7 +146,10 @@ parse_arguments() {
                 [[ -z "$DOMAIN" ]] || { echo_error "Duplicate --domain option."; return 2; }
                 DOMAIN="${arg#*=}"
                 ;;
-            --dry-run) DRY_RUN="true" ;;
+            --dry-run)
+                DRY_RUN="true"
+                TSL3_DRY_RUN="true"
+                ;;
             --yes) SKIP_CONFIRMATION="true" ;;
             -v|--verbose) VERBOSE="true" ;;
             -h|--help) print_help ;;
@@ -352,7 +356,7 @@ resolve_user_home() {
 # Arguments   : None
 # Returns     : 0 when approved or no deletion is needed, 1 when declined
 confirm_directory_removal() {
-    local dir
+    local dir confirmation
     local found="false"
 
     for dir in "${REMOVE_DIRS[@]}"; do
