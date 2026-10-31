@@ -1,5 +1,5 @@
-# SonarQube connectivity diagnostic only
-# No temporary project/token is created and no scan is executed.
+# SonarQube Connectivity Diagnostic
+# No project creation, token generation, scanning or cleanup.
 
 stages:
   - sonar-connectivity
@@ -7,45 +7,64 @@ stages:
 sonar-connectivity:
   stage: sonar-connectivity
   image: alpine:3.20
+
   tags:
     - sonar-scan
+
   before_script:
     - apk add --no-cache curl jq
+
   script:
     - |
       set -u
 
+      # Initialize optional variables
+      SONAR_HOST_URL="${SONAR_HOST_URL:-}"
+      SONAR_ADMIN_TOKEN="${SONAR_ADMIN_TOKEN:-}"
       FAILED=0
 
-      echo "===== GitLab job information ====="
-      printf 'Project       : %s\n' "${CI_PROJECT_PATH:-N/A}"
-      printf 'Branch        : %s\n' "${CI_COMMIT_REF_NAME:-N/A}"
-      printf 'Pipeline      : %s\n' "${CI_PIPELINE_ID:-N/A}"
-      printf 'Runner        : %s\n' "${CI_RUNNER_DESCRIPTION:-N/A}"
+      echo "=========================================="
+      echo "       GitLab Job Information"
+      echo "=========================================="
+
+      printf 'Project              : %s\n' "${CI_PROJECT_PATH:-N/A}"
+      printf 'Branch               : %s\n' "${CI_COMMIT_REF_NAME:-N/A}"
+      printf 'Branch protected     : %s\n' "${CI_COMMIT_REF_PROTECTED:-N/A}"
+      printf 'Pipeline             : %s\n' "${CI_PIPELINE_ID:-N/A}"
+      printf 'Pipeline source      : %s\n' "${CI_PIPELINE_SOURCE:-N/A}"
+      printf 'Runner               : %s\n' "${CI_RUNNER_DESCRIPTION:-N/A}"
 
       echo
-      echo "===== Configured variables ====="
-      if [ -n "${SONAR_HOST_URL:-}" ]; then
-        printf 'SONAR_HOST_URL    : %s\n' "${SONAR_HOST_URL}"
+      echo "=========================================="
+      echo "       Configured Variables"
+      echo "=========================================="
+
+      if [ -n "${SONAR_HOST_URL}" ]; then
+        printf 'SONAR_HOST_URL       : %s\n' "${SONAR_HOST_URL}"
       else
-        echo "SONAR_HOST_URL    : NOT SET"
+        echo "SONAR_HOST_URL       : NOT SET"
         FAILED=1
       fi
 
-      if [ -n "${SONAR_ADMIN_TOKEN:-}" ]; then
-        echo "SONAR_ADMIN_TOKEN : SET (value hidden)"
+      if [ -n "${SONAR_ADMIN_TOKEN}" ]; then
+        echo "SONAR_ADMIN_TOKEN    : SET (value hidden)"
       else
-        echo "SONAR_ADMIN_TOKEN : NOT SET"
+        echo "SONAR_ADMIN_TOKEN    : NOT SET"
         FAILED=1
       fi
 
       echo
-      echo "===== Runner workspace ====="
+      echo "=========================================="
+      echo "       Runner Workspace"
+      echo "=========================================="
+
       printf 'Working directory: '
       pwd
+
       ls -lah .
 
-      if [ -n "${SONAR_HOST_URL:-}" ]; then
+      # Validate SonarQube URL
+      if [ -n "${SONAR_HOST_URL}" ]; then
         SONAR_HOST_URL="${SONAR_HOST_URL%/}"
 
         case "${SONAR_HOST_URL}" in
@@ -59,6 +78,7 @@ sonar-connectivity:
         esac
       fi
 
+      # API endpoint checker
       check_endpoint() {
         LABEL="$1"
         URL="$2"
@@ -66,75 +86,106 @@ sonar-connectivity:
         BODY="$(mktemp)"
 
         echo
-        echo "===== ${LABEL} ====="
+        echo "=========================================="
+        echo "${LABEL}"
+        echo "=========================================="
+
         echo "URL: ${URL}"
 
         if [ "${AUTH}" = "yes" ]; then
-          HTTP_CODE=$(curl --silent --show-error --connect-timeout 10 --max-time 20 \
+          HTTP_CODE="$(curl --silent --show-error \
+            --connect-timeout 10 \
+            --max-time 20 \
             --user "${SONAR_ADMIN_TOKEN}:" \
-            --output "${BODY}" --write-out '%{http_code}' "${URL}")
+            --output "${BODY}" \
+            --write-out '%{http_code}' \
+            "${URL}")"
           CURL_RC=$?
         else
-          HTTP_CODE=$(curl --silent --show-error --connect-timeout 10 --max-time 20 \
-            --output "${BODY}" --write-out '%{http_code}' "${URL}")
+          HTTP_CODE="$(curl --silent --show-error \
+            --connect-timeout 10 \
+            --max-time 20 \
+            --output "${BODY}" \
+            --write-out '%{http_code}' \
+            "${URL}")"
           CURL_RC=$?
         fi
 
-        echo "curl exit code: ${CURL_RC}"
-        echo "HTTP status   : ${HTTP_CODE:-000}"
+        echo "curl exit code : ${CURL_RC}"
+        echo "HTTP status    : ${HTTP_CODE:-000}"
 
         if [ "${CURL_RC}" -ne 0 ]; then
-          echo "ERROR: Could not reach the endpoint. Check DNS, routing, firewall, proxy, or TLS."
+          echo "ERROR: Connection failed."
+          echo "Check DNS, routing, firewall, proxy and TLS."
           FAILED=1
+
         elif [ "${HTTP_CODE}" != "200" ]; then
-          echo "ERROR: Endpoint returned a non-200 HTTP status. Response:"
+          echo "ERROR: Unexpected HTTP status."
+          echo "Response:"
           jq -c . "${BODY}" 2>/dev/null || head -c 500 "${BODY}"
           echo
           FAILED=1
+
         else
           echo "Response:"
           jq . "${BODY}" 2>/dev/null || cat "${BODY}"
 
           if [ "${AUTH}" = "yes" ]; then
-            AUTH_VALID=$(jq -r '.valid // false' "${BODY}" 2>/dev/null)
+            AUTH_VALID="$(jq -r '.valid // false' "${BODY}" 2>/dev/null)"
+
             if [ "${AUTH_VALID}" != "true" ]; then
-              echo "ERROR: SonarQube is reachable, but the supplied token is not valid."
+              echo "ERROR: Token validation failed."
               FAILED=1
             else
-              echo "SUCCESS: SonarQube accepted the token."
+              echo "SUCCESS: Token is valid."
             fi
           else
-            echo "SUCCESS: SonarQube server endpoint is reachable."
+            echo "SUCCESS: SonarQube server is reachable."
           fi
         fi
 
         rm -f "${BODY}"
       }
 
+      # SonarQube connectivity tests
       if [ -n "${SONAR_HOST_URL}" ]; then
-        check_endpoint "SonarQube server version" \
-          "${SONAR_HOST_URL}/api/server/version" "no"
 
-        if [ -n "${SONAR_ADMIN_TOKEN:-}" ]; then
-          check_endpoint "SonarQube token validation" \
-            "${SONAR_HOST_URL}/api/authentication/validate" "yes"
+        check_endpoint \
+          "SonarQube Server Version" \
+          "${SONAR_HOST_URL}/api/server/version" \
+          "no"
+
+        if [ -n "${SONAR_ADMIN_TOKEN}" ]; then
+
+          check_endpoint \
+            "SonarQube Authentication" \
+            "${SONAR_HOST_URL}/api/authentication/validate" \
+            "yes"
+
         else
           echo
-          echo "SKIPPED: Token validation because SONAR_ADMIN_TOKEN is not set."
+          echo "SKIPPED: Token validation (SONAR_ADMIN_TOKEN missing)"
         fi
+
       else
         echo
-        echo "SKIPPED: SonarQube API checks because SONAR_HOST_URL is missing or invalid."
+        echo "SKIPPED: SonarQube API checks (URL missing or invalid)"
       fi
 
       echo
+      echo "=========================================="
+      echo "       Final Result"
+      echo "=========================================="
+
       if [ "${FAILED}" -eq 0 ]; then
-        echo "RESULT: SonarQube connectivity and token validation passed."
+        echo "SUCCESS: All connectivity checks passed."
       else
-        echo "RESULT: One or more checks failed. Review the output above."
+        echo "FAILED: One or more checks failed."
+        echo "Review the output above."
       fi
 
       exit "${FAILED}"
+
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
