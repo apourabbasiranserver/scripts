@@ -1,236 +1,140 @@
-# =============================================================================
-# SonarQube Security Scan — تمپلیت مستقل (standalone)
-# نسخه: single-file — نیازی به include یا دسترسی به هیچ پروژه‌ی دیگری نیست.
-#
-# نحوه‌ی استفاده:
-#   - اگه پروژه‌تون از قبل .gitlab-ci.yml نداره: این فایل رو عیناً به‌عنوان
-#     .gitlab-ci.yml تو ریشه‌ی پروژه قرار بدید.
-#   - اگه از قبل .gitlab-ci.yml دارید: محتوای این فایل رو به فایل خودتون
-#     اضافه کنید (نه جایگزین). حتماً:
-#       ۱. نام سه استیج زیر (sonar-prepare, sonar-scan, sonar-report-cleanup)
-#          رو به لیست stages موجود پروژه‌تون هم اضافه کنید.
-#       ۲. اگه پروژه‌تون از قبل یه job با یکی از این سه اسم داره، این سه رو
-#          به اسم دیگه‌ای تغییر بدید تا تداخل نشه.
-#
-# پیش‌نیازها (این بخش‌ها رو باید از تیم پلتفرم/امنیت بخواید):
-#   ۱. متغیرهای SONAR_HOST_URL و SONAR_ADMIN_TOKEN باید تو
-#      Settings → CI/CD → Variables پروژه‌ی شما (به‌صورت Protected + Masked)
-#      تعریف بشن.
-#   ۲. باید یک GitLab Runner با تگ "sonar-scan" برای پروژه/گروه شما فعال باشه.
-#   ۳. برنچی که پایپ‌لاین روش اجرا می‌شه (مثلاً main) باید Protected باشه،
-#      وگرنه متغیرهای بالا به job پاس داده نمی‌شن.
-# =============================================================================
+# SonarQube connectivity diagnostic only
+# No temporary project/token is created and no scan is executed.
 
 stages:
-  - sonar-prepare
-  - sonar-scan
-  - sonar-report-cleanup
+  - sonar-connectivity
 
-sonar-prepare:
-  stage: sonar-prepare
-  image: alpine:3.19
+sonar-connectivity:
+  stage: sonar-connectivity
+  image: alpine:3.20
   tags:
     - sonar-scan
   before_script:
-    - apk add --no-cache curl jq bash >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq curl jq bash)
+    - apk add --no-cache curl jq
   script:
     - |
-      bash <<'SONAR_PREPARE_EOF'
-      set -euo pipefail
+      set -u
 
-      : "${SONAR_HOST_URL:?SONAR_HOST_URL تعریف نشده}"
-      : "${SONAR_ADMIN_TOKEN:?SONAR_ADMIN_TOKEN تعریف نشده}"
-      : "${CI_PROJECT_PATH:?این اسکریپت باید داخل GitLab CI اجرا بشه}"
+      FAILED=0
 
-      # حذف اسلش انتهایی احتمالی از SONAR_HOST_URL تا مسیر API دوبل‌اسلش نشه
-      SONAR_HOST_URL="${SONAR_HOST_URL%/}"
+      echo "===== GitLab job information ====="
+      printf 'Project       : %s\n' "${CI_PROJECT_PATH:-N/A}"
+      printf 'Branch        : %s\n' "${CI_COMMIT_REF_NAME:-N/A}"
+      printf 'Pipeline      : %s\n' "${CI_PIPELINE_ID:-N/A}"
+      printf 'Runner        : %s\n' "${CI_RUNNER_DESCRIPTION:-N/A}"
 
-      PROJECT_KEY="$(echo "${CI_PROJECT_PATH}" | tr '/' '-')-${CI_PIPELINE_ID}"
-      PROJECT_NAME="${CI_PROJECT_NAME}"
-      TOKEN_NAME="ci-scan-${CI_PIPELINE_ID}"
-
-      # پاکسازی idempotent از اجرای قبلی احتمالی (مثلاً بعد از retry)
-      echo "== پاکسازی احتیاطی از باقیمانده‌ی احتمالی اجرای قبلی =="
-      curl -s -u "${SONAR_ADMIN_TOKEN}:" -X POST \
-        "${SONAR_HOST_URL}/api/user_tokens/revoke" \
-        -d "name=${TOKEN_NAME}" \
-        -d "login=" >/dev/null 2>&1 || true
-      curl -s -u "${SONAR_ADMIN_TOKEN}:" -X POST \
-        "${SONAR_HOST_URL}/api/projects/delete" \
-        -d "project=${PROJECT_KEY}" >/dev/null 2>&1 || true
-
-      echo "== ساخت پروژه موقت در SonarQube: ${PROJECT_KEY} =="
-      curl -sf -u "${SONAR_ADMIN_TOKEN}:" -X POST \
-        "${SONAR_HOST_URL}/api/projects/create" \
-        -d "project=${PROJECT_KEY}" \
-        -d "name=${PROJECT_NAME}" >/dev/null
-
-      echo "== ساخت توکن آنالیز موقت =="
-      ANALYSIS_TOKEN=$(curl -sf -u "${SONAR_ADMIN_TOKEN}:" -X POST \
-        "${SONAR_HOST_URL}/api/user_tokens/generate" \
-        -d "name=${TOKEN_NAME}" \
-        -d "projectKey=${PROJECT_KEY}" \
-        -d "type=PROJECT_ANALYSIS_TOKEN" | jq -r '.token')
-
-      if [ -z "${ANALYSIS_TOKEN}" ] || [ "${ANALYSIS_TOKEN}" = "null" ]; then
-        echo "خطا: ساخت توکن آنالیز ناموفق بود" >&2
-        echo "(اگه نسخه SonarQube از PROJECT_ANALYSIS_TOKEN پشتیبانی نمی‌کنه، type=USER_TOKEN بذارید)" >&2
-        exit 1
+      echo
+      echo "===== Configured variables ====="
+      if [ -n "${SONAR_HOST_URL:-}" ]; then
+        printf 'SONAR_HOST_URL    : %s\n' "${SONAR_HOST_URL}"
+      else
+        echo "SONAR_HOST_URL    : NOT SET"
+        FAILED=1
       fi
 
-      {
-        echo "PROJECT_KEY=${PROJECT_KEY}"
-        echo "TOKEN_NAME=${TOKEN_NAME}"
-        echo "ANALYSIS_TOKEN=${ANALYSIS_TOKEN}"
-      } > prepare.env
+      if [ -n "${SONAR_ADMIN_TOKEN:-}" ]; then
+        echo "SONAR_ADMIN_TOKEN : SET (value hidden)"
+      else
+        echo "SONAR_ADMIN_TOKEN : NOT SET"
+        FAILED=1
+      fi
 
-      echo "آماده‌سازی با موفقیت انجام شد."
-      SONAR_PREPARE_EOF
-  artifacts:
-    reports:
-      dotenv: prepare.env
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      echo
+      echo "===== Runner workspace ====="
+      printf 'Working directory: '
+      pwd
+      ls -lah .
 
-sonar-scan:
-  stage: sonar-scan
-  image: sonarsource/sonar-scanner-cli:latest
-  tags:
-    - sonar-scan
-  needs:
-    - sonar-prepare
-  variables:
-    GIT_DEPTH: "0"          # sonar برای تحلیل درست به تاریخچه کامل نیاز داره
-  script:
-    - >
-      sonar-scanner
-      -Dsonar.host.url="${SONAR_HOST_URL}"
-      -Dsonar.token="${ANALYSIS_TOKEN}"
-      -Dsonar.projectKey="${PROJECT_KEY}"
-      -Dsonar.projectName="${CI_PROJECT_NAME}"
-      -Dsonar.sources=.
-      -Dsonar.qualitygate.wait=false
-  artifacts:
-    when: always
-    paths:
-      - .scannerwork/report-task.txt
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      if [ -n "${SONAR_HOST_URL:-}" ]; then
+        SONAR_HOST_URL="${SONAR_HOST_URL%/}"
 
-sonar-report-cleanup:
-  stage: sonar-report-cleanup
-  image: alpine:3.19
-  tags:
-    - sonar-scan
-  needs:
-    - sonar-prepare
-    - job: sonar-scan
-      artifacts: true
-  when: always
-  before_script:
-    - apk add --no-cache curl jq bash >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq curl jq bash)
-  script:
-    - |
-      bash <<'SONAR_CLEANUP_EOF'
-      set -uo pipefail
-      # عمداً از set -e استفاده نشده تا حتی اگه یک مرحله خطا داد،
-      # اسکریپت حتماً به مرحله‌ی پاکسازی (revoke + delete) برسه.
+        case "${SONAR_HOST_URL}" in
+          http://*|https://*)
+            ;;
+          *)
+            echo "ERROR: SONAR_HOST_URL must start with http:// or https://"
+            FAILED=1
+            SONAR_HOST_URL=""
+            ;;
+        esac
+      fi
 
-      : "${SONAR_HOST_URL:?SONAR_HOST_URL تعریف نشده}"
-      : "${SONAR_ADMIN_TOKEN:?SONAR_ADMIN_TOKEN تعریف نشده}"
-      : "${PROJECT_KEY:?PROJECT_KEY تعریف نشده (باید از مرحله prepare بیاد)}"
-      : "${TOKEN_NAME:?TOKEN_NAME تعریف نشده (باید از مرحله prepare بیاد)}"
+      check_endpoint() {
+        LABEL="$1"
+        URL="$2"
+        AUTH="$3"
+        BODY="$(mktemp)"
 
-      SONAR_HOST_URL="${SONAR_HOST_URL%/}"
+        echo
+        echo "===== ${LABEL} ====="
+        echo "URL: ${URL}"
 
-      REPORT_FILE="sonar-report.txt"
-      EXIT_CODE=0
+        if [ "${AUTH}" = "yes" ]; then
+          HTTP_CODE=$(curl --silent --show-error --connect-timeout 10 --max-time 20 \
+            --user "${SONAR_ADMIN_TOKEN}:" \
+            --output "${BODY}" --write-out '%{http_code}' "${URL}")
+          CURL_RC=$?
+        else
+          HTTP_CODE=$(curl --silent --show-error --connect-timeout 10 --max-time 20 \
+            --output "${BODY}" --write-out '%{http_code}' "${URL}")
+          CURL_RC=$?
+        fi
 
-      {
-        echo "=================================================================="
-        echo " گزارش اسکن امنیتی SonarQube"
-        echo " پروژه   : ${CI_PROJECT_PATH:-N/A}"
-        echo " commit  : ${CI_COMMIT_SHORT_SHA:-N/A}"
-        echo " تاریخ   : $(date '+%Y-%m-%d %H:%M:%S')"
-        echo "=================================================================="
-      } > "${REPORT_FILE}"
+        echo "curl exit code: ${CURL_RC}"
+        echo "HTTP status   : ${HTTP_CODE:-000}"
 
-      if [ -f ".scannerwork/report-task.txt" ]; then
-        CE_TASK_ID=$(grep '^ceTaskId=' .scannerwork/report-task.txt | cut -d'=' -f2)
+        if [ "${CURL_RC}" -ne 0 ]; then
+          echo "ERROR: Could not reach the endpoint. Check DNS, routing, firewall, proxy, or TLS."
+          FAILED=1
+        elif [ "${HTTP_CODE}" != "200" ]; then
+          echo "ERROR: Endpoint returned a non-200 HTTP status. Response:"
+          jq -c . "${BODY}" 2>/dev/null || head -c 500 "${BODY}"
+          echo
+          FAILED=1
+        else
+          echo "Response:"
+          jq . "${BODY}" 2>/dev/null || cat "${BODY}"
 
-        echo "== انتظار برای پردازش نتیجه در سرور سونار ==" | tee -a "${REPORT_FILE}"
-        STATUS="PENDING"
-        for i in $(seq 1 30); do
-          STATUS=$(curl -sf -u "${SONAR_ADMIN_TOKEN}:" \
-            "${SONAR_HOST_URL}/api/ce/task?id=${CE_TASK_ID}" | jq -r '.task.status')
-          echo "  تلاش ${i}: وضعیت = ${STATUS}" | tee -a "${REPORT_FILE}"
-          [ "${STATUS}" = "SUCCESS" ] && break
-          if [ "${STATUS}" = "FAILED" ] || [ "${STATUS}" = "CANCELED" ]; then
-            echo "پردازش اسکن در سرور سونار شکست خورد" | tee -a "${REPORT_FILE}"
-            EXIT_CODE=1
-            break
-          fi
-          sleep 5
-        done
-
-        if [ "${STATUS}" = "SUCCESS" ]; then
-          echo "" | tee -a "${REPORT_FILE}"
-          echo "== لیست مشکلات پیدا شده ==" | tee -a "${REPORT_FILE}"
-          ISSUES_JSON=$(curl -sf -u "${SONAR_ADMIN_TOKEN}:" \
-            "${SONAR_HOST_URL}/api/issues/search?componentKeys=${PROJECT_KEY}&ps=500&statuses=OPEN,CONFIRMED,REOPENED")
-          ISSUE_COUNT=$(echo "${ISSUES_JSON}" | jq -r '.total')
-
-          if [ "${ISSUE_COUNT}" -eq 0 ]; then
-            echo "هیچ مشکلی پیدا نشد." | tee -a "${REPORT_FILE}"
+          if [ "${AUTH}" = "yes" ]; then
+            AUTH_VALID=$(jq -r '.valid // false' "${BODY}" 2>/dev/null)
+            if [ "${AUTH_VALID}" != "true" ]; then
+              echo "ERROR: SonarQube is reachable, but the supplied token is not valid."
+              FAILED=1
+            else
+              echo "SUCCESS: SonarQube accepted the token."
+            fi
           else
-            echo "تعداد ${ISSUE_COUNT} مشکل پیدا شد:" | tee -a "${REPORT_FILE}"
-            echo "${ISSUES_JSON}" | jq -r '
-              .issues[] |
-              "❌ [\(.severity)] \(.component | sub(".*:";"")):\(.line // "-")\n   پیام   : \(.message)\n   قانون  : \(.rule)\n   نوع    : \(.type)\n"
-            ' | tee -a "${REPORT_FILE}"
+            echo "SUCCESS: SonarQube server endpoint is reachable."
           fi
+        fi
 
-          echo "" | tee -a "${REPORT_FILE}"
-          echo "== وضعیت Quality Gate ==" | tee -a "${REPORT_FILE}"
-          QG_STATUS=$(curl -sf -u "${SONAR_ADMIN_TOKEN}:" \
-            "${SONAR_HOST_URL}/api/qualitygates/project_status?projectKey=${PROJECT_KEY}" | jq -r '.projectStatus.status')
-          echo "Quality Gate: ${QG_STATUS}" | tee -a "${REPORT_FILE}"
-          [ "${QG_STATUS}" != "OK" ] && EXIT_CODE=1
+        rm -f "${BODY}"
+      }
+
+      if [ -n "${SONAR_HOST_URL}" ]; then
+        check_endpoint "SonarQube server version" \
+          "${SONAR_HOST_URL}/api/server/version" "no"
+
+        if [ -n "${SONAR_ADMIN_TOKEN:-}" ]; then
+          check_endpoint "SonarQube token validation" \
+            "${SONAR_HOST_URL}/api/authentication/validate" "yes"
+        else
+          echo
+          echo "SKIPPED: Token validation because SONAR_ADMIN_TOKEN is not set."
         fi
       else
-        echo "فایل report-task.txt پیدا نشد؛ یعنی مرحله‌ی اسکن اجرا یا کامل نشده." | tee -a "${REPORT_FILE}"
-        echo "فقط عملیات پاکسازی (حذف پروژه موقت) انجام می‌شود." | tee -a "${REPORT_FILE}"
-        EXIT_CODE=1
+        echo
+        echo "SKIPPED: SonarQube API checks because SONAR_HOST_URL is missing or invalid."
       fi
 
-      echo "" | tee -a "${REPORT_FILE}"
-      echo "== پاکسازی: revoke کردن توکن موقت ==" | tee -a "${REPORT_FILE}"
-      curl -s -u "${SONAR_ADMIN_TOKEN}:" -X POST \
-        "${SONAR_HOST_URL}/api/user_tokens/revoke" \
-        -d "name=${TOKEN_NAME}" \
-        -d "login=" >/dev/null 2>&1 || true
-
-      echo "== پاکسازی: حذف پروژه موقت از SonarQube ==" | tee -a "${REPORT_FILE}"
-      curl -s -u "${SONAR_ADMIN_TOKEN}:" -X POST \
-        "${SONAR_HOST_URL}/api/projects/delete" \
-        -d "project=${PROJECT_KEY}" >/dev/null 2>&1 || true
-
-      echo "" | tee -a "${REPORT_FILE}"
-      if [ "${EXIT_CODE}" -eq 0 ]; then
-        echo "✅ اسکن با موفقیت انجام شد، Quality Gate پاس شد، و پروژه موقت پاک شد." | tee -a "${REPORT_FILE}"
+      echo
+      if [ "${FAILED}" -eq 0 ]; then
+        echo "RESULT: SonarQube connectivity and token validation passed."
       else
-        echo "❌ یا اسکن مشکل داشت یا Quality Gate پاس نشد. با این حال پروژه موقت پاک شد." | tee -a "${REPORT_FILE}"
+        echo "RESULT: One or more checks failed. Review the output above."
       fi
 
-      exit "${EXIT_CODE}"
-      SONAR_CLEANUP_EOF
-  artifacts:
-    when: always
-    expire_in: 7 days
-    paths:
-      - sonar-report.txt
+      exit "${FAILED}"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
