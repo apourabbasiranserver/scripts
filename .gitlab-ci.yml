@@ -1,6 +1,7 @@
 # SonarQube Connectivity Diagnostic
 # No project creation, token generation, scanning or cleanup.
 
+
 stages:
   - sonar-connectivity
 
