@@ -32,7 +32,7 @@ TSL3_EXIT_DEPENDENCY=3
 TSL3_EXIT_PERMISSION=4
 
 # Directories and remote files location (public repo, "files" folder)
-TSL3_LOG_DIR="/var/log/IO_LOG/tsl3"
+TSL3_LOG_DIR="/var/log/tsl3"
 TSL3_TMP_DIR="/tmp/tsl3"
 TSL3_FILES_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/files"
 
