@@ -42,8 +42,8 @@ RPM_URL="https://dl-ir.techsup.ir/FILES//splunkforwarder-${SPLUNK_VERSION}-x86_6
 DEB_URL="https://dl-ir.techsup.ir/FILES//splunkforwarder-${SPLUNK_VERSION}-amd64.deb"
 # The package is installed as root, so its checksum is mandatory.
 # Fill these in once (sha256sum of the published packages) or pass --sha256=HASH.
-RPM_SHA256=""
-DEB_SHA256=""
+RPM_SHA256="3eecfca79458b142f751e39fbc2ad345bfb418fd41974d7dab948a678e398baa"
+DEB_SHA256="cf574996f39585d8c2634363c11de3bd85f94c2be7e041f207c71177312936cd"
 SHA256_REGEX="^[a-f0-9]{64}$"
 
 PKG_TYPE=""
