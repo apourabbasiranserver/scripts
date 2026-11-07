@@ -268,7 +268,7 @@ check_binary() {
 
 is_cagefs_enabled() {
     if check_binary "cagefsctl"; then
-        cagefsctl --status >/dev/null 2>&1
+        cagefsctl --cagefs-status >/dev/null 2>&1
         return $?
     fi
     return 1
