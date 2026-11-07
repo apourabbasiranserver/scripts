@@ -7,7 +7,7 @@
 #               that reseller from linux_packages.zip (files/ folder).
 # Team        : Tech Support L3
 # Author      : sh.rahimpour
-# Version     : 2.0.0
+# Version     : 2.0.1
 # Usage       : setup_linux_packages.sh [OPTIONS] <reseller>
 # Options     : <reseller>      Reseller username (lowercase letters and digits,
 #                               4-8 chars, must start with a letter)
@@ -33,7 +33,7 @@ TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL
 source /dev/stdin <<< "$TSL3_LOADER_SRC"
 log_start
 
-SCRIPT_VERSION="2.0.0"
+SCRIPT_VERSION="2.0.1"
 
 readonly DA_ROOT="/usr/local/directadmin"
 readonly DA_USERS_DIR="${DA_ROOT}/data/users"
@@ -461,6 +461,18 @@ generate_password() {
     return 1
 }
 
+# Function    : check_reseller_server_ip
+# Description : Warns when the reseller may not use the server's main IP, because
+#               DirectAdmin then cannot create sites or nameservers for its users.
+# Arguments   : none
+# Returns     : 0
+check_reseller_server_ip() {
+    if ! grep -qx 'serverip=ON' "${DA_USERS_DIR}/${RESELLER_NAME}/user.conf" 2>/dev/null; then
+        echo_warning "Reseller ${RESELLER_NAME} is not allowed to use the server IP (serverip is not ON in user.conf)"
+    fi
+    return 0
+}
+
 # Function    : create_reseller
 # Description : Creates the reseller through the local DirectAdmin API and prints
 #               the generated password on the terminal only (never logged).
@@ -473,6 +485,7 @@ create_reseller() {
 
     if is_reseller_account; then
         echo_warning "Reseller '${RESELLER_NAME}' already exists, skipping creation (password unchanged)"
+        check_reseller_server_ip
         return 0
     fi
 
@@ -520,7 +533,8 @@ create_reseller() {
                 uftp ON \
                 php ON \
                 ssl ON \
-                dnscontrol ON
+                dnscontrol ON \
+                serverip ON
         } | curl -K - -fsS -k --connect-timeout 10 --max-time 60
     )
 
@@ -534,6 +548,7 @@ create_reseller() {
         return 1
     fi
 
+    check_reseller_server_ip
     echo_success "Reseller ${RESELLER_NAME} created"
     echo_no_log "Reseller login : ${RESELLER_NAME}"
     echo_no_log "Reseller pass  : ${password}   (shown once, not logged)"
