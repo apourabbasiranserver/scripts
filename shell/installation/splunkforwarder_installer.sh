@@ -38,8 +38,8 @@ SPLUNK_USER="splunkfwd"
 SERVICE_NAME="SplunkForwarder"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 DEPLOYMENT_SERVER="dp1.issec.ir:8089"
-RPM_URL="https://lh700.irandns.com/splunk/splunkforwarder-${SPLUNK_VERSION}-x86_64.rpm"
-DEB_URL="https://lh700.irandns.com/splunk/splunkforwarder-${SPLUNK_VERSION}-amd64.deb"
+RPM_URL="https://dl-ir.techsup.ir/FILES//splunkforwarder-${SPLUNK_VERSION}-x86_64.rpm"
+DEB_URL="https://dl-ir.techsup.ir/FILES//splunkforwarder-${SPLUNK_VERSION}-amd64.deb"
 # The package is installed as root, so its checksum is mandatory.
 # Fill these in once (sha256sum of the published packages) or pass --sha256=HASH.
 RPM_SHA256=""
