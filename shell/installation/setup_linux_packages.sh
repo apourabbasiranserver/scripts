@@ -7,12 +7,15 @@
 #               that reseller from linux_packages.zip (files/ folder).
 # Team        : Tech Support L3
 # Author      : sh.rahimpour
-# Version     : 2.0.1
+# Version     : 2.1.0
 # Usage       : setup_linux_packages.sh [OPTIONS] <reseller>
 # Options     : <reseller>      Reseller username (lowercase letters and digits,
 #                               4-8 chars, must start with a letter)
 #               --domain NAME   Override the reseller domain
 #                               (default: <reseller>.<short hostname>.com)
+#               --reseller-package NAME
+#                               Create the reseller from an existing DirectAdmin
+#                               reseller package instead of the built-in limits
 #               -n, --dry-run   Show what would be done, change nothing
 #               -y, --yes       Do not ask for confirmation
 #               -h, --help      Show this help
@@ -33,7 +36,7 @@ TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL
 source /dev/stdin <<< "$TSL3_LOADER_SRC"
 log_start
 
-SCRIPT_VERSION="2.0.1"
+SCRIPT_VERSION="2.1.0"
 
 readonly DA_ROOT="/usr/local/directadmin"
 readonly DA_USERS_DIR="${DA_ROOT}/data/users"
@@ -56,6 +59,7 @@ readonly RE_LVE_LINE='^[[:space:]]*(<package id="[A-Za-z0-9_-]+" reseller="@RESE
 RESELLER_NAME=""
 RESELLER_DOMAIN=""
 DOMAIN_OVERRIDE=""
+RESELLER_PACKAGE=""
 ASSUME_YES="false"
 BUNDLE_DIR=""
 LVE_BLOCKS_FILE=""
@@ -78,6 +82,9 @@ Options:
                   4-8 chars, must start with a letter)
   --domain NAME   Override the reseller domain
                   (default: <reseller>.<short hostname>.${DOMAIN_SUFFIX})
+  --reseller-package NAME
+                  Create the reseller from an existing DirectAdmin
+                  reseller package instead of the built-in limits
   -n, --dry-run   Show what would be done, change nothing
   -y, --yes       Do not ask for confirmation
   -h, --help      Show this help
@@ -142,6 +149,17 @@ parse_args() {
             --domain=*)
                 DOMAIN_OVERRIDE="${1#--domain=}"
                 ;;
+            --reseller-package)
+                if (($# < 2)); then
+                    echo_error "Option --reseller-package requires a value"
+                    exit "$TSL3_EXIT_USAGE"
+                fi
+                RESELLER_PACKAGE="$2"
+                shift
+                ;;
+            --reseller-package=*)
+                RESELLER_PACKAGE="${1#--reseller-package=}"
+                ;;
             --)
                 shift
                 break
@@ -203,6 +221,11 @@ validate_inputs() {
     # Strict hostname-style pattern: labels of 1-63 chars, at least two labels.
     if ! check_regex "$RESELLER_DOMAIN" '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'; then
         echo_error "Invalid domain '${RESELLER_DOMAIN}'"
+        exit "$TSL3_EXIT_USAGE"
+    fi
+
+    if [[ -n "$RESELLER_PACKAGE" ]] && ! check_regex "$RESELLER_PACKAGE" '^[A-Za-z0-9_-]{1,32}$'; then
+        echo_error "Invalid reseller package name '${RESELLER_PACKAGE}'"
         exit "$TSL3_EXIT_USAGE"
     fi
 
@@ -461,14 +484,19 @@ generate_password() {
     return 1
 }
 
-# Function    : check_reseller_server_ip
-# Description : Warns when the reseller may not use the server's main IP, because
-#               DirectAdmin then cannot create sites or nameservers for its users.
+# Function    : check_reseller_conf
+# Description : Warns when the reseller cannot use the server's main IP or still has its
+#               own DNS enabled; DirectAdmin then cannot create sites or nameservers.
 # Arguments   : none
 # Returns     : 0
-check_reseller_server_ip() {
-    if ! grep -qx 'serverip=ON' "${DA_USERS_DIR}/${RESELLER_NAME}/user.conf" 2>/dev/null; then
-        echo_warning "Reseller ${RESELLER_NAME} is not allowed to use the server IP (serverip is not ON in user.conf)"
+check_reseller_conf() {
+    local conf="${DA_USERS_DIR}/${RESELLER_NAME}/reseller.conf"
+
+    if ! grep -qx 'serverip=ON' "$conf" 2>/dev/null; then
+        echo_warning "Reseller ${RESELLER_NAME} is not allowed to use the server IP (serverip is not ON in reseller.conf)"
+    fi
+    if ! grep -qx 'dns=OFF' "$conf" 2>/dev/null; then
+        echo_warning "Reseller ${RESELLER_NAME} has its own DNS enabled (dns is not OFF in reseller.conf)"
     fi
     return 0
 }
@@ -482,10 +510,11 @@ create_reseller() {
     local api_base
     local response
     local password
+    local -a fields
 
     if is_reseller_account; then
         echo_warning "Reseller '${RESELLER_NAME}' already exists, skipping creation (password unchanged)"
-        check_reseller_server_ip
+        check_reseller_conf
         return 0
     fi
 
@@ -505,36 +534,51 @@ create_reseller() {
     fi
 
     echo_info "Creating reseller ${RESELLER_NAME}"
+
+    fields=(
+        action create
+        add Submit
+        username "$RESELLER_NAME"
+        email "$RESELLER_EMAIL"
+        passwd "$password"
+        passwd2 "$password"
+        domain "$RESELLER_DOMAIN"
+        notify no
+        ip shared
+    )
+    if [[ -n "$RESELLER_PACKAGE" ]]; then
+        fields+=(package "$RESELLER_PACKAGE")
+    else
+        # dns OFF: the reseller uses the server nameservers, so it needs no IPs of its own.
+        # serverip ON: it may use the server main IP for its users.
+        fields+=(
+            dns OFF
+            serverip ON
+            ubandwidth ON
+            uquota ON
+            uvdomains ON
+            unsubdomains ON
+            unemails ON
+            unemailf ON
+            unemailml ON
+            unemailr ON
+            umysql ON
+            udomainptr ON
+            uftp ON
+            unusers ON
+            oversell ON
+            php ON
+            ssl ON
+            dnscontrol ON
+        )
+    fi
+
     # The config goes through stdin so the password and key stay out of ps. -k is only
     # for the local self-signed panel certificate.
     response=$(
         {
             printf 'url = "%s/CMD_API_ACCOUNT_RESELLER"\n' "$api_base"
-            printf 'data-urlencode = "%s=%s"\n' \
-                action create \
-                add Submit \
-                username "$RESELLER_NAME" \
-                email "$RESELLER_EMAIL" \
-                passwd "$password" \
-                passwd2 "$password" \
-                domain "$RESELLER_DOMAIN" \
-                ip shared \
-                notify no \
-                ubandwidth ON \
-                uquota ON \
-                uvdomains ON \
-                unsubdomains ON \
-                unemails ON \
-                unemailf ON \
-                unemailml ON \
-                unemailr ON \
-                umysql ON \
-                udomainptr ON \
-                uftp ON \
-                php ON \
-                ssl ON \
-                dnscontrol ON \
-                serverip ON
+            printf 'data-urlencode = "%s=%s"\n' "${fields[@]}"
         } | curl -K - -fsS -k --connect-timeout 10 --max-time 60
     )
 
@@ -548,7 +592,7 @@ create_reseller() {
         return 1
     fi
 
-    check_reseller_server_ip
+    check_reseller_conf
     echo_success "Reseller ${RESELLER_NAME} created"
     echo_no_log "Reseller login : ${RESELLER_NAME}"
     echo_no_log "Reseller pass  : ${password}   (shown once, not logged)"
