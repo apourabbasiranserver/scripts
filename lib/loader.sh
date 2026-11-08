@@ -3,7 +3,7 @@
 # ==========================================================
 # Tech Support L3 - Loader Library (loader.sh)
 # Team    : Tech Support L3
-# Version : 1.0.3
+# Version : 1.0.5
 # Location: https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh
 # Purpose : Shared logging, helpers and error handling for
 #           all TSL3 Bash scripts. Load it right after the
@@ -43,12 +43,32 @@ TSL3_FILES_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/files"
 #   TSL3_MAIL_TO      recipient ("" = no email)
 #   TSL3_MAIL_ON      all (every run) | failed (failed / cancelled runs only) | off
 #   TSL3_SKIP_REPORT  true for runs that should not be reported (e.g. -h / --help)
+#   TSL3_REPORT_LOG   true = also upload the full log of the run to the panel (signed-in users only see it)
+#   TSL3_MAIL_LOG_LINES  last lines of the log put in the email of a failed run (0 = none)
+#   TSL3_PANEL_URL    panel address for the links in the email
 TSL3_REPORT_URL="${TSL3_REPORT_URL:-https://api.techsup.ir/api/scripts/run}"
+TSL3_REPORT_LOG="${TSL3_REPORT_LOG:-true}"
+TSL3_MAIL_LOG_LINES="${TSL3_MAIL_LOG_LINES:-30}"
+TSL3_PANEL_URL="${TSL3_PANEL_URL:-http://dash.techsup.ir:3000}"
 TSL3_REPORT_TOKEN="${TSL3_REPORT_TOKEN:-}"
 TSL3_MAIL_TO="${TSL3_MAIL_TO:-tsl3@iranserver.com}"
 TSL3_MAIL_ON="${TSL3_MAIL_ON:-all}"
 TSL3_SKIP_REPORT="${TSL3_SKIP_REPORT:-false}"
 TSL3_REPORTED=false
+# Run context, taken when the loader is sourced: the script's own arguments ("$@" of a sourced file are the
+# script's), where it was started from, and an id that ties the report, the log upload and the email together.
+TSL3_RUN_ID="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || printf '%s-%s-%s' "$(date +%s)" "$$" "$RANDOM")"
+TSL3_WORKDIR="$PWD"
+TSL3_SCRIPT_PATH="$0"
+# Run as `bash <(curl -kLs …/name.sh) args` the script is /dev/fd/63: report that form, not the fd path.
+if [[ "$0" == /dev/fd/* || "$0" == /proc/self/fd/* ]]; then
+    TSL3_COMMAND_PREFIX="bash <(curl -kLs …/${TSL3_SCRIPT_NAME:-$SCRIPT_NAME}.sh)"
+else
+    TSL3_COMMAND_PREFIX="$0"
+fi
+TSL3_ARGS=("$@")
+# Argument names whose values are never reported (password, token, key …).
+TSL3_SENSITIVE_REGEX='(pass|pwd|secret|token|api.?key|credential|private.?key|auth)'
 
 SILENT_MODE=${SILENT_MODE:-false}
 TSL3_DRY_RUN=${TSL3_DRY_RUN:-false}
@@ -170,12 +190,42 @@ tsl3_json_escape() {
     printf '%s' "$s" | tr -d '\000-\037'
 }
 
+# Function    : tsl3_safe_args
+# Description : The script's arguments for the report, with secrets replaced: --password=x → --password=****,
+#               and the value after a flag like --token. Sets TSL3_SAFE_ARGS (text) and TSL3_INPUTS_JSON
+#               (the panel's "inputs" list).
+tsl3_safe_args() {
+    local out=() json="" i=0 arg hide_next=false redacted had_nocase=false
+    shopt -q nocasematch && had_nocase=true
+    shopt -s nocasematch
+    for arg in "${TSL3_ARGS[@]}"; do
+        i=$((i + 1)); redacted=false
+        if [[ "$hide_next" == "true" ]]; then
+            arg="****"; redacted=true; hide_next=false
+        elif [[ "$arg" =~ ^-{1,2}[^=]*${TSL3_SENSITIVE_REGEX}[^=]*= ]]; then
+            arg="${arg%%=*}=****"; redacted=true
+        elif [[ "$arg" =~ ^-{1,2}[A-Za-z0-9_.-]*${TSL3_SENSITIVE_REGEX}[A-Za-z0-9_.-]*$ ]]; then
+            hide_next=true
+        fi
+        out+=("$arg")
+        [[ -n "$json" ]] && json+=","
+        if [[ "$redacted" == "true" ]]; then
+            json+="{\"kind\":\"arg\",\"index\":${i},\"value\":\"\",\"redacted\":true}"
+        else
+            json+="{\"kind\":\"arg\",\"index\":${i},\"value\":\"$(tsl3_json_escape "$arg")\",\"redacted\":false}"
+        fi
+    done
+    [[ "$had_nocase" == "true" ]] || shopt -u nocasematch
+    TSL3_SAFE_ARGS="${out[*]}"
+    TSL3_INPUTS_JSON="[${json}]"
+}
+
 # Function    : report_mail
 # Description : Emails the run's result to TSL3_MAIL_TO through the server's sendmail
 #               (Exim on DirectAdmin / cPanel), in the background.
-# Arguments   : $1 - exit code, $2 - status, $3 - duration (s), $4 - server IP
+# Arguments   : $1 - exit code, $2 - status, $3 - duration (s), $4 - server IP, $5 - arguments (secrets hidden)
 report_mail() {
-    local code="$1" status="$2" duration="$3" ip="$4" sendmail host fqdn
+    local code="$1" status="$2" duration="$3" ip="$4" args="$5" sendmail host fqdn
     [[ -n "$TSL3_MAIL_TO" && "$TSL3_MAIL_ON" != "off" ]] || return 0
     [[ "$TSL3_MAIL_ON" == "failed" && "$status" == "success" ]] && return 0
     sendmail="$(command -v sendmail 2>/dev/null || echo /usr/sbin/sendmail)"
@@ -185,9 +235,15 @@ report_mail() {
     (
         printf 'From: TSL3 scripts <root@%s>\nTo: %s\nSubject: [TSL3 script] %s %s on %s (exit %s)\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\n' \
             "${fqdn:-localhost}" "$TSL3_MAIL_TO" "$SCRIPT_NAME" "$status" "${host:-unknown}" "$code"
-        printf 'Script:    %s\nStatus:    %s\nExit code: %s\nServer:    %s (%s)\nUser:      %s\nDuration:  %ss\nFinished:  %s\nLog file:  %s\n' \
-            "$SCRIPT_NAME" "$status" "$code" "${fqdn:-$host}" "${ip:-?}" "$CURRENT_USER" "$duration" "$(date '+%F %T %Z')" "$LOG_FILE"
-        printf '\nRun history: http://dash.techsup.ir:3000/scripts/runs?hosts=%s\n' "${host:-}"
+        printf 'Script:    %s\nStatus:    %s\nExit code: %s\nServer:    %s (%s)\nUser:      %s (PID %s)\nDuration:  %ss\nStarted in: %s\nCommand:   %s %s\nFinished:  %s\nLog file:  %s\nRun ID:    %s\n' \
+            "$SCRIPT_NAME" "$status" "$code" "${fqdn:-$host}" "${ip:-?}" "$CURRENT_USER" "$PROCESS_PID" "$duration" "$TSL3_WORKDIR" \
+            "$TSL3_COMMAND_PREFIX" "$args" "$(date '+%F %T %Z')" "$LOG_FILE" "$TSL3_RUN_ID"
+        printf '\nThis run:    %s/scripts/runs?q=%s\nServer runs: %s/scripts/runs?hosts=%s\n' "$TSL3_PANEL_URL" "$TSL3_RUN_ID" "$TSL3_PANEL_URL" "${host:-}"
+        # A failed run carries the end of its log (successful runs don't: logs may hold generated passwords).
+        if [[ "$status" != "success" && "$TSL3_MAIL_LOG_LINES" -gt 0 && -r "$LOG_FILE" ]]; then
+            printf '\n--- last %s lines of the log ---\n' "$TSL3_MAIL_LOG_LINES"
+            tail -n "$TSL3_MAIL_LOG_LINES" "$LOG_FILE" | tr -d '\033' | sed 's/\[[0-9;]*m//g'
+        fi
     ) | timeout 15 "$sendmail" -t -oi >/dev/null 2>&1 &
     disown 2>/dev/null || true
 }
@@ -197,7 +253,7 @@ report_mail() {
 #               Skipped for remote_script (no identity), when TSL3_SKIP_REPORT=true or without curl.
 # Arguments   : $1 - exit code of the script
 report_run() {
-    local code="${1:-0}" status="success" key host ip duration payload
+    local code="${1:-0}" status="success" key host ip duration payload args
     [[ "$TSL3_REPORTED" == "true" ]] && return 0
     TSL3_REPORTED=true
     [[ "$TSL3_SKIP_REPORT" == "true" ]] && return 0
@@ -211,19 +267,30 @@ report_run() {
     duration=$(( $(date +%s) - TSL3_START_EPOCH ))
     host="$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9._-' | cut -c1-64)"
     ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    tsl3_safe_args
+    args="$TSL3_SAFE_ARGS"
 
     if [[ -n "$TSL3_REPORT_URL" ]] && check_binary curl; then
-        printf -v payload '{"script":"%s","status":"%s","exit_code":%d,"host":"%s","duration":%d,"ip":"%s","user":"%s","pid":%d,"os":"%s","control_panel":"%s","log_file":"%s"}' \
-            "$key" "$status" "$code" "${host:-unknown}" "$duration" \
+        printf -v payload '{"script":"%s","status":"%s","exit_code":%d,"host":"%s","duration":%d,"run_id":"%s","ip":"%s","user":"%s","pid":%d,"os":"%s","control_panel":"%s","log_file":"%s","workdir":"%s","script_path":"%s","command":"%s","inputs":%s}' \
+            "$key" "$status" "$code" "${host:-unknown}" "$duration" "$(tsl3_json_escape "$TSL3_RUN_ID")" \
             "$(tsl3_json_escape "$ip")" "$(tsl3_json_escape "$CURRENT_USER")" "$PROCESS_PID" \
-            "$(tsl3_json_escape "$(get_os_distro 2>/dev/null)")" "$(tsl3_json_escape "$(get_control_panel 2>/dev/null)")" "$(tsl3_json_escape "$LOG_FILE")"
+            "$(tsl3_json_escape "$(get_os_distro 2>/dev/null)")" "$(tsl3_json_escape "$(get_control_panel 2>/dev/null)")" "$(tsl3_json_escape "$LOG_FILE")" \
+            "$(tsl3_json_escape "$TSL3_WORKDIR")" "$(tsl3_json_escape "$TSL3_SCRIPT_PATH")" "$(tsl3_json_escape "${TSL3_COMMAND_PREFIX}${args:+ $args}")" "$TSL3_INPUTS_JSON"
         # The body goes through stdin so nothing of it appears in the process list.
-        if ! printf '%s' "$payload" | curl -fsS --connect-timeout 2 --max-time 4 -X POST -H 'Content-Type: application/json' \
+        if printf '%s' "$payload" | curl -fsS --connect-timeout 2 --max-time 4 -X POST -H 'Content-Type: application/json' \
             ${TSL3_REPORT_TOKEN:+-H "X-Run-Token: $TSL3_REPORT_TOKEN"} --data-binary @- "$TSL3_REPORT_URL" >/dev/null 2>&1; then
+            # Full log, once, in the background (up to the panel's 2 MB limit; colour codes removed).
+            if [[ "$TSL3_REPORT_LOG" == "true" && -s "$LOG_FILE" ]]; then
+                tail -c 2000000 "$LOG_FILE" | sed 's/\x1b\[[0-9;]*m//g' | curl -fsS --connect-timeout 2 --max-time 20 -X POST \
+                    -H 'Content-Type: text/plain; charset=utf-8' ${TSL3_REPORT_TOKEN:+-H "X-Run-Token: $TSL3_REPORT_TOKEN"} \
+                    --data-binary @- "${TSL3_REPORT_URL}/log?script=${key}&run_id=${TSL3_RUN_ID}" >/dev/null 2>&1 &
+                disown 2>/dev/null || true
+            fi
+        else
             echo_log_only "Run report was not delivered to the panel (unreachable or rejected)."
         fi
     fi
-    report_mail "$code" "$status" "$duration" "$ip"
+    report_mail "$code" "$status" "$duration" "$ip" "$args"
     return 0
 }
 
