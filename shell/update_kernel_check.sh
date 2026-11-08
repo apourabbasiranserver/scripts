@@ -15,18 +15,22 @@ log_start
 #               kernel after reboot, checks /boot free space and the health
 #               of the latest installed kernel, then advises on a reboot.
 #               Shows live progress (bar, phase, current package) while updating.
+#               On dnf systems it repairs a corrupt rpm database (with backup)
+#               and retries when check-update fails with an rpmdb error.
 #               The script never reboots the server by itself.
 # Team        : Tech Support L3
 # Author      : sh.rahimpour
-# Version     : 1.1.0
+# Version     : 1.2.0
 # Usage       : update_kernel_check.sh [-y] [--dry-run] [--skip-update]
-#               [--no-progress] [--full-upgrade] [--boot-min-free MB] [-h] [-V]
+#               [--no-progress] [--no-rpmdb-fix]
+#               [--full-upgrade] [--boot-min-free MB] [-h] [-V]
 # Options     : -h, --help          Show help
 #               -V, --version       Show version
 #               -y, --yes           Do not ask for confirmation before updating
 #                   --dry-run       Log update commands without running them
 #                   --skip-update   Run only the kernel and /boot checks
 #                   --no-progress   No live progress, save the output to the log only
+#                   --no-rpmdb-fix  Do not try to repair a corrupt rpm database
 #                   --full-upgrade  apt only: use full-upgrade (may remove packages)
 #                   --boot-min-free Minimum free space in /boot in MB (default 100)
 # Requires    : root; dnf, rpm, grubby (RHEL family) or apt-get, dpkg (Debian family)
@@ -34,8 +38,11 @@ log_start
 # Files       : none
 # ==========================================================
 
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 SHOW_PROGRESS=true
+FIX_RPMDB=true
+RPMDB_DIR="/var/lib/rpm"
+RPMDB_BACKUP_ROOT="/root/rpmdb-backup"
 PROGRESS_TTY=false
 PROGRESS_COLS=80
 PROGRESS_START=0
@@ -71,6 +78,7 @@ Options:
       --dry-run           Log update commands without running them
       --skip-update       Run only the kernel and /boot checks
       --no-progress       No live progress, save the output to the log only
+      --no-rpmdb-fix      Do not try to repair a corrupt rpm database (dnf)
       --full-upgrade      apt only: use full-upgrade (may remove packages)
       --boot-min-free MB  Minimum free space in /boot (default: ${BOOT_MIN_FREE_MB})
 EOF
@@ -124,6 +132,7 @@ parse_args() {
             --dry-run) TSL3_DRY_RUN=true ;;
             --skip-update) DO_UPDATE=false ;;
             --no-progress) SHOW_PROGRESS=false ;;
+            --no-rpmdb-fix) FIX_RPMDB=false ;;
             --full-upgrade) FULL_UPGRADE=true ;;
             --boot-min-free)
                 if [[ $# -lt 2 ]] || ! check_regex "$2" '^[0-9]+$'; then
@@ -167,7 +176,7 @@ check_dependencies() {
     local bin
     local -a bins=(df awk sort uname mktemp grep sed tail head)
     if [[ "$PKG_MGR" == "dnf" ]]; then
-        bins+=(rpm grubby)
+        bins+=(rpm grubby pgrep cp tar)
     else
         bins+=(dpkg dpkg-query)
     fi
@@ -178,18 +187,18 @@ check_dependencies() {
 
 # Function    : confirm_update
 # Description : Asks for confirmation unless --yes or --dry-run is used.
-# Arguments   : none
+# Arguments   : $1 - optional question text
 # Returns     : 0 to continue, 1 if declined, 2 if no way to ask
 confirm_update() {
-    local answer=""
+    local answer="" prompt="${1:-Update ALL packages on this server now?}"
     if [[ "$ASSUME_YES" == true || "${TSL3_DRY_RUN:-false}" == true ]]; then
         return 0
     fi
     if [[ -t 0 ]]; then
-        read -r -p "Update ALL packages on this server now? [y/N] " answer
+        read -r -p "${prompt} [y/N] " answer
     else
         # Remote execution (curl | bash) has no stdin, so ask on the terminal.
-        read -r -p "Update ALL packages on this server now? [y/N] " answer </dev/tty 2>/dev/null || return 2
+        read -r -p "${prompt} [y/N] " answer </dev/tty 2>/dev/null || return 2
     fi
     [[ "$answer" == "y" || "$answer" == "Y" ]]
 }
@@ -366,6 +375,75 @@ show_output_tail() {
     done < <(tail -n "$1" "$OUT_FILE")
 }
 
+# Function    : rpmdb_error_detected
+# Description : Checks the recent package manager output for rpmdb/Berkeley DB errors.
+# Arguments   : none
+# Returns     : 0 if an rpmdb error is present, 1 otherwise
+rpmdb_error_detected() {
+    tail -n 30 "$OUT_FILE" | grep -qiE 'rpmdb|BDB[0-9]{4}|DB_RUNRECOVERY|cannot open Packages'
+}
+
+# Function    : repair_rpmdb
+# Description : Repairs a broken rpm database: refuses to run while another
+#               rpm/dnf/yum process exists, backs up the database directory
+#               (cp, then tar as fallback), removes the stale __db* files and
+#               rebuilds the database. Nothing is touched if the backup fails.
+# Arguments   : none
+# Returns     : 0 if the database is readable again, 1 otherwise
+repair_rpmdb() {
+    local ts backup_dir rc=0
+    echo_warning "The rpm database looks corrupt or locked by a dead process, trying to repair it"
+
+    if pgrep -f '(^|/)(rpm|dnf|yum)( |$)' >/dev/null 2>&1; then
+        add_issue "Another rpm/dnf/yum process is running, refusing to repair the rpm database. Wait for it or stop it first."
+        return 1
+    fi
+
+    confirm_update "Repair the rpm database (backup, remove stale __db* files, rebuild)?"
+    rc=$?
+    if (( rc != 0 )); then
+        add_issue "rpm database repair was not confirmed (use --yes for non-interactive runs)"
+        return 1
+    fi
+
+    printf -v ts '%(%Y%m%d-%H%M%S)T' -1
+    backup_dir="${RPMDB_BACKUP_ROOT}/${ts}"
+    echo_info "Backing up ${RPMDB_DIR} to ${backup_dir}"
+    if ! run_or_dry mkdir -p -- "$backup_dir"; then
+        add_issue "Cannot create ${backup_dir}, the rpm database was not touched"
+        return 1
+    fi
+    if ! run_or_dry cp -a -- "$RPMDB_DIR" "${backup_dir}/"; then
+        echo_warning "cp backup failed, trying tar"
+        if ! run_or_dry tar -C "${RPMDB_DIR%/*}" -czf "${backup_dir}/rpm.tgz" "${RPMDB_DIR##*/}"; then
+            add_issue "Backup of ${RPMDB_DIR} failed, the rpm database was not touched"
+            return 1
+        fi
+    fi
+
+    echo_info "Removing stale rpm database environment files (${RPMDB_DIR}/__db*)"
+    run_or_dry rm -f -- "${RPMDB_DIR}"/__db*
+
+    echo_info "Rebuilding the rpm database, this can take a few minutes"
+    run_or_dry rpm --rebuilddb -v -v >>"$OUT_FILE" 2>&1
+    rc=$?
+    if (( rc != 0 )); then
+        add_issue "rpm --rebuilddb failed with exit code ${rc}. Backup is in ${backup_dir}. Last output lines:"
+        show_output_tail 15
+        return 1
+    fi
+
+    if [[ "${TSL3_DRY_RUN:-false}" == true ]]; then
+        echo_notice "Dry-run: the rpm database repair was not executed"
+        return 1
+    fi
+    if ! rpm -qa >/dev/null 2>&1; then
+        add_issue "The rpm database is still unreadable after the rebuild. Backup is in ${backup_dir}"
+        return 1
+    fi
+    echo_success "rpm database rebuilt, backup kept in ${backup_dir}"
+}
+
 # Function    : run_update
 # Description : Counts pending updates, runs the full package update with live
 #               progress, and reports failures. Also flags errors that the
@@ -391,6 +469,13 @@ run_update() {
         echo_info "Refreshing metadata and checking for updates"
         list=$(dnf -q check-update --refresh 2>>"$OUT_FILE")
         rc=$?
+        if (( rc != 0 && rc != 100 )) && [[ "$FIX_RPMDB" == true ]] && rpmdb_error_detected; then
+            if repair_rpmdb; then
+                echo_info "Retrying the update check after the rpm database repair"
+                list=$(dnf -q check-update --refresh 2>>"$OUT_FILE")
+                rc=$?
+            fi
+        fi
         if (( rc != 0 && rc != 100 )); then
             add_issue "dnf check-update failed with exit code ${rc}. Last output lines:"
             show_output_tail 15
