@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-
+#v2
 import os
 import re
 import json
@@ -7,6 +7,7 @@ import stat
 import socket
 import logging
 import tempfile
+import ipaddress
 import urllib.request
 import urllib.parse
 from datetime import datetime
@@ -15,6 +16,17 @@ API = "https://scripts.iranserver.com/Is_IO/API_Project/baCapChecK/CaleNdar/Cale
 
 CRON = "/usr/local/directadmin/data/admin/backup_crons.list"
 LOG = "/var/log/directadmin-backup-calendar-sync.log"
+
+# Backup servers whose ftp_ip is a raw IP without a usable reverse DNS name
+# ftp_ip -> backup server (backupNN.irandns.com)
+BACKUP_IPS = {
+    "5.9.200.49": "backup18",
+    "185.255.90.205": "backup19",
+    "45.159.112.149": "backup21",
+    "88.198.128.105": "backup22",
+    "193.141.127.76": "backup23",
+    "185.255.90.104": "backup25",
+}
 
 def setup_logger():
     logging.basicConfig(
@@ -76,6 +88,24 @@ def get_expected(record):
         result[path] = sorted(days)
 
     return result
+
+def server_name(ftp_ip):
+    ftp_ip = ftp_ip.strip().lower()
+
+    try:
+        ipaddress.ip_address(ftp_ip)
+    except ValueError:
+        return ftp_ip.split(".")[0]
+
+    if ftp_ip in BACKUP_IPS:
+        return BACKUP_IPS[ftp_ip]
+
+    try:
+        return socket.gethostbyaddr(ftp_ip)[0].split(".")[0].lower()
+    except OSError:
+        raise RuntimeError(
+            f"Cannot map FTP IP {ftp_ip} to a backup server; add it to BACKUP_IPS"
+        )
 
 def read_crons():
     with open(CRON, "r") as f:
@@ -157,11 +187,12 @@ def main():
         job = jobs[0]
         params = job["params"]
 
-        actual_server = params.get("ftp_ip", [""])[0].split(".")[0].lower()
+        ftp_ip = params.get("ftp_ip", [""])[0]
+        actual_server = server_name(ftp_ip)
 
         if actual_server != expected_server:
             raise RuntimeError(
-                f"{path}: FTP mismatch | API={expected_server} | Actual={actual_server}"
+                f"{path}: FTP mismatch | API={expected_server} | Actual={actual_server} ({ftp_ip})"
             )
 
         actual_days = sorted(
