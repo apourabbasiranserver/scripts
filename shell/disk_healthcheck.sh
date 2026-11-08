@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 
-TSL3_SCRIPT_NAME="Hard_Tedisk_healthcheckst"
+TSL3_SCRIPT_NAME="cpanel_live_dump_database"
 TSL3_LOADER_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh"
 TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL") \
     || { echo "ERROR: cannot download the TSL3 loader" >&2; exit 3; }
