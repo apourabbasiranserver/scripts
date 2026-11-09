@@ -9,14 +9,14 @@ Frequently used scripts. Every command below runs the script directly from the r
 | Script | Description | Run |
 |---|---|---|
 | [Fix-MailEnableAppPool.ps1](powershells/Fix-MailEnableAppPool.ps1) | Diagnoses and fixes HTTP 503 (AppOffline) on the MailEnable web services (WebAdmin :8383, WebMail, ActiveSync) caused by an invalid IME_ADMIN identity on the MailEnable IIS app pools. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/Fix-MailEnableAppPool.ps1)` |
-| [add_iranserver.ps1](powershells/add_iranserver.ps1) | TODO: add description | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/add_iranserver.ps1)` |
-| [chage_pass.ps1](powershells/chage_pass.ps1) | TODO: add description | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/chage_pass.ps1)` |
+| [add_iranserver.ps1](powershells/add_iranserver.ps1) | Creates the local administrator account 'iranserver' with a random password and adds it to the Administrators group. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/add_iranserver.ps1)` |
+| [chage_pass.ps1](powershells/chage_pass.ps1) | Sets a new random password on the local Administrator account and prints it. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/chage_pass.ps1)` |
 
 ## python
 
 | Script | Description | Run |
 |---|---|---|
-| [fix_backup_day.py](python/fix_backup_day.py) | TODO: add description | `python3 <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/python/fix_backup_day.py)` |
+| [fix_backup_day.py](python/fix_backup_day.py) | Synchronizes the DirectAdmin weekly backup schedule of this server (/weekly1 and /weekly2 in backup_crons.list) with the backup calendar published by the API. | `python3 <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/python/fix_backup_day.py)` |
 
 ## shell
 
@@ -30,7 +30,7 @@ Frequently used scripts. Every command below runs the script directly from the r
 | [disk_healthcheck.sh](shell/disk_healthcheck.sh) | Comprehensive disk and RAID health report (HP Smart Array, mdadm software RAID or standalone disks, SMART, partitions). | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/disk_healthcheck.sh)` |
 | [disk_type.sh](shell/disk_type.sh) | Lists the physical disks of the server and classifies each one as NVMe SSD, SATA SSD or HDD. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/disk_type.sh)` |
 | [fix_pam.sh](shell/fix_pam.sh) | Comments out the '-session optional pam_systemd.so' line in every file under /etc/pam.d. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/fix_pam.sh)` |
-| [rclocal-aapanel-Hetzner.sh](shell/rclocal-aapanel-Hetzner.sh) | TODO: add description | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/rclocal-aapanel-Hetzner.sh)` |
+| [rclocal-aapanel-Hetzner.sh](shell/rclocal-aapanel-Hetzner.sh) | First-boot script for Hetzner servers with aaPanel. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/rclocal-aapanel-Hetzner.sh)` |
 | [update_kernel_check.sh](shell/update_kernel_check.sh) | Updates all packages (dnf or apt), reports update errors, lists installed kernels, the running kernel and the default kernel after reboot, checks /boot free space and the health of the latest installed kernel, then advises on a reboot. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/update_kernel_check.sh)` |
 
 ### shell/backup
@@ -38,7 +38,7 @@ Frequently used scripts. Every command below runs the script directly from the r
 | Script | Description | Run |
 |---|---|---|
 | [backup_layout_creator.sh](shell/backup/backup_layout_creator.sh) | Creates a DirectAdmin backup account for a source server and reconciles its standard backup directory layout. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/backup_layout_creator.sh)` |
-| [get_backup_list.sh](shell/backup/get_backup_list.sh) | TODO: add description | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/get_backup_list.sh)` |
+| [get_backup_list.sh](shell/backup/get_backup_list.sh) | Builds the list of backup archives stored in the weekly directories of this backup server (DirectAdmin, cPanel and Plesk) together with the latest cluster user size logs, and uploads them over FTP to the central server. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/get_backup_list.sh)` |
 | [list_lh_backups_csv.sh](shell/backup/list_lh_backups_csv.sh) | Lists weekly backup archives (*.tar.gz, *.tar.zst) under /home/lh*/weekly* and writes them, newest first, to a CSV file. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/list_lh_backups_csv.sh)` |
 | [list_lh_backups_json.sh](shell/backup/list_lh_backups_json.sh) | Lists weekly backup archives (*.tar.gz, *.tar.zst) under /home/lh*/weekly* and writes them, newest first, to a JSON file. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/list_lh_backups_json.sh)` |
 | [list_old_backupfiles.sh](shell/backup/list_old_backupfiles.sh) | Reports backup archives older than 60 days in the weekly directories of DirectAdmin backup servers (/home/lh*/weekly*). | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/list_old_backupfiles.sh)` |
