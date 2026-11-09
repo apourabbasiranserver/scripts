@@ -11,6 +11,7 @@ Usage:
     python lib/gen_readme.py --check   # exit 1 if README.md is out of date
 """
 
+import difflib
 import re
 import sys
 from pathlib import Path
@@ -124,7 +125,16 @@ def main():
     updated = render(current)
     if "--check" in sys.argv[1:]:
         if updated != current:
-            print("README.md is out of date. Run: python lib/gen_readme.py", file=sys.stderr)
+            print("README.md is out of date. Run: python3 lib/gen_readme.py", file=sys.stderr)
+            diff = difflib.unified_diff(
+                current.splitlines(),
+                updated.splitlines(),
+                "README.md (committed)",
+                "README.md (expected)",
+                lineterm="",
+            )
+            for line in list(diff)[:60]:
+                print(line, file=sys.stderr)
             return 1
         return 0
     if updated != current:
