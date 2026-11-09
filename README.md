@@ -1,0 +1,56 @@
+# Scripts
+
+Frequently used scripts. Every command below runs the script directly from the repo.
+
+<!-- BEGIN GENERATED -->
+
+## powershells
+
+| Script | Description | Run |
+|---|---|---|
+| [Fix-MailEnableAppPool.ps1](powershells/Fix-MailEnableAppPool.ps1) | Diagnoses and fixes HTTP 503 (AppOffline) on the MailEnable web services (WebAdmin :8383, WebMail, ActiveSync) caused by an invalid IME_ADMIN identity on the MailEnable IIS app pools. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/Fix-MailEnableAppPool.ps1)` |
+| [add_iranserver.ps1](powershells/add_iranserver.ps1) | TODO: add description | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/add_iranserver.ps1)` |
+| [chage_pass.ps1](powershells/chage_pass.ps1) | TODO: add description | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/chage_pass.ps1)` |
+
+## python
+
+| Script | Description | Run |
+|---|---|---|
+| [fix_backup_day.py](python/fix_backup_day.py) | TODO: add description | `python3 <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/python/fix_backup_day.py)` |
+
+## shell
+
+| Script | Description | Run |
+|---|---|---|
+| [change_password_and_email.sh](shell/change_password_and_email.sh) | Sets new random passwords for root and the panel admin user ('staff' on cPanel, 'admin' on DirectAdmin) and e-mails them. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/change_password_and_email.sh)` |
+| [cpanel_live_dump_database.sh](shell/cpanel_live_dump_database.sh) | Online (no downtime) backup of every MySQL user and its privileges, one file per user plus one full dump, and the MySQL / cPanel MySQL configuration files. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/cpanel_live_dump_database.sh)` |
+| [cpanel_remove_users.sh](shell/cpanel_remove_users.sh) | Completely purges an orphaned/broken (ghost) cPanel account: cPanel config entries, Linux user, home directory and the account's MySQL users. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/cpanel_remove_users.sh)` |
+| [cpanel_reseller_fixer.sh](shell/cpanel_reseller_fixer.sh) | cPanel account ownership audit and migration: accounts owned by root or by a nonexistent owner are moved to 'staff'; valid resellers are left unchanged and package settings are never modified. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/cpanel_reseller_fixer.sh)` |
+| [directadmin_ssl_issuer.sh](shell/directadmin_ssl_issuer.sh) | DirectAdmin bulk SSL issuance. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/directadmin_ssl_issuer.sh)` |
+| [disk_healthcheck.sh](shell/disk_healthcheck.sh) | Comprehensive disk and RAID health report (HP Smart Array, mdadm software RAID or standalone disks, SMART, partitions). | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/disk_healthcheck.sh)` |
+| [disk_type.sh](shell/disk_type.sh) | Lists the physical disks of the server and classifies each one as NVMe SSD, SATA SSD or HDD. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/disk_type.sh)` |
+| [fix_pam.sh](shell/fix_pam.sh) | Comments out the '-session optional pam_systemd.so' line in every file under /etc/pam.d. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/fix_pam.sh)` |
+| [rclocal-aapanel-Hetzner.sh](shell/rclocal-aapanel-Hetzner.sh) | TODO: add description | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/rclocal-aapanel-Hetzner.sh)` |
+| [update_kernel_check.sh](shell/update_kernel_check.sh) | Updates all packages (dnf or apt), reports update errors, lists installed kernels, the running kernel and the default kernel after reboot, checks /boot free space and the health of the latest installed kernel, then advises on a reboot. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/update_kernel_check.sh)` |
+
+### shell/backup
+
+| Script | Description | Run |
+|---|---|---|
+| [backup_layout_creator.sh](shell/backup/backup_layout_creator.sh) | Creates a DirectAdmin backup account for a source server and reconciles its standard backup directory layout. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/backup_layout_creator.sh)` |
+| [get_backup_list.sh](shell/backup/get_backup_list.sh) | TODO: add description | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/get_backup_list.sh)` |
+| [list_lh_backups_csv.sh](shell/backup/list_lh_backups_csv.sh) | Lists weekly backup archives (*.tar.gz, *.tar.zst) under /home/lh*/weekly* and writes them, newest first, to a CSV file. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/list_lh_backups_csv.sh)` |
+| [list_lh_backups_json.sh](shell/backup/list_lh_backups_json.sh) | Lists weekly backup archives (*.tar.gz, *.tar.zst) under /home/lh*/weekly* and writes them, newest first, to a JSON file. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/list_lh_backups_json.sh)` |
+| [list_old_backupfiles.sh](shell/backup/list_old_backupfiles.sh) | Reports backup archives older than 60 days in the weekly directories of DirectAdmin backup servers (/home/lh*/weekly*). | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/list_old_backupfiles.sh)` |
+| [sync_latest_sql_backup.sh](shell/backup/sync_latest_sql_backup.sh) | Rsyncs the latest SQL backups (sql1, sql2) of every source server from backup18 / backup22 to the central backup server backup17. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/backup/sync_latest_sql_backup.sh)` |
+
+### shell/installation
+
+| Script | Description | Run |
+|---|---|---|
+| [install_redis_cpanel.sh](shell/installation/install_redis_cpanel.sh) | Installs the Redis-compatible server (Valkey on AlmaLinux 10, Redis otherwise) and the phpredis extension for every installed CloudLinux alt-php version on a cPanel server. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/install_redis_cpanel.sh)` |
+| [setup_linux_packages.sh](shell/installation/setup_linux_packages.sh) | Creates a DirectAdmin reseller on a Linux (CloudLinux) shared hosting server with a generated password, then installs the user packages and CloudLinux LVE limits for that reseller from linux_packages.zip (files/ folder). | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/setup_linux_packages.sh)` |
+| [setup_sonic_packages.sh](shell/installation/setup_sonic_packages.sh) | Installs the Sonic cPanel packages into /var/cpanel/packages and the CloudLinux LVE config into /etc/container/ve.cfg. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/setup_sonic_packages.sh)` |
+| [splunkforwarder_installer.sh](shell/installation/splunkforwarder_installer.sh) | Installs (or reinstalls) Splunk Universal Forwarder 9.4.2 as the splunkfwd user under systemd and points it to the deployment server dp1.issec.ir:8089. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/splunkforwarder_installer.sh)` |
+
+<!-- END GENERATED -->
