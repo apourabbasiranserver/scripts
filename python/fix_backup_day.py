@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-#v2
+#v3
 import os
 import re
 import json
@@ -10,7 +10,64 @@ import tempfile
 import ipaddress
 import urllib.request
 import urllib.parse
+import sys
+import subprocess
 from datetime import datetime
+
+
+# TSL3 loader bootstrap: source the Bash loader before running this Python script.
+def run_with_tsl3_loader():
+    if os.environ.get("TSL3_LOADER_BOOTSTRAPPED") == "1":
+        return
+
+    script_path = os.path.abspath(__file__)
+    local_loader = os.path.join(os.path.dirname(script_path), "loader.sh")
+    temporary_loader = None
+
+    if os.path.isfile(local_loader) and os.access(local_loader, os.R_OK):
+        loader_path = local_loader
+    else:
+        request = urllib.request.Request(
+            "https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh?ref_type=heads",
+            headers={"User-Agent": "TSL3-Backup-Calendar-Sync/1.0"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                loader_content = response.read()
+            if not loader_content.startswith(b"#!/usr/bin/env bash"):
+                raise RuntimeError("Downloaded loader.sh is not a valid Bash loader")
+            fd, loader_path = tempfile.mkstemp(prefix="tsl3-loader-", suffix=".sh")
+            with os.fdopen(fd, "wb") as loader_file:
+                loader_file.write(loader_content)
+            temporary_loader = loader_path
+        except Exception as exc:
+            raise RuntimeError(f"Unable to load TSL3 loader: {exc}") from exc
+
+    bash_code = r'''
+loader_path="$1"
+script_path="$2"
+shift 2
+export TSL3_SCRIPT_NAME="fix_backup_day"
+export TSL3_LOADER_BOOTSTRAPPED=1
+source "$loader_path" || exit 1
+log_start
+python3 "$script_path" "$@"
+exit $?
+'''
+    try:
+        result = subprocess.run(
+            ["bash", "-c", bash_code, script_path,
+             loader_path, script_path, *sys.argv[1:]],
+            env=os.environ.copy(),
+        )
+        raise SystemExit(result.returncode)
+    finally:
+        if temporary_loader and os.path.exists(temporary_loader):
+            os.unlink(temporary_loader)
+
+
+run_with_tsl3_loader()
+
 
 API = "https://scripts.iranserver.com/Is_IO/API_Project/baCapChecK/CaleNdar/CaleNdar_All_Host_.json"
 
