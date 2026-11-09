@@ -25,6 +25,7 @@ stages:
   - sonar-prepare
   - sonar-scan
   - sonar-report-cleanup
+  - readme-check
 
 sonar-prepare:
   stage: sonar-prepare
@@ -231,6 +232,21 @@ sonar-report-cleanup:
     expire_in: 7 days
     paths:
       - sonar-report.txt
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# =============================================================================
+# README check — fails if README.md is out of date with the scripts in the repo.
+# Fix locally with: python3 lib/gen_readme.py
+# Independent of the sonar jobs (needs: []), so it runs even if they fail.
+# =============================================================================
+readme-check:
+  stage: readme-check
+  image: python:3.12-alpine
+  needs: []
+  script:
+    - python3 lib/gen_readme.py --check
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
