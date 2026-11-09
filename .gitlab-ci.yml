@@ -244,6 +244,8 @@ sonar-report-cleanup:
 readme-check:
   stage: readme-check
   image: python:3.12-alpine
+  tags:
+    - sonar-scan
   needs: []
   script:
     - python3 lib/gen_readme.py --check
