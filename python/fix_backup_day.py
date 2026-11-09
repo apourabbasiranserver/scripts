@@ -1,85 +1,124 @@
-
 #!/usr/bin/env python3
-# v2
+# v3 - TSL3 Loader integrated
+
 import os
 import re
+import sys
 import json
 import stat
 import socket
 import logging
 import tempfile
 import ipaddress
+import subprocess
 import urllib.request
 import urllib.parse
-import sys
-import subprocess
 from datetime import datetime
 
 
-# TSL3 loader bootstrap
+# ==========================================================
+# TSL3 LOADER BOOTSTRAP
+# ==========================================================
+
+LOADER_URL = (
+    "https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh"
+    "?ref_type=heads"
+)
+
+
 def run_with_tsl3_loader():
+    """
+    Bootstrap the TSL3 loader.
+
+    The Python script is executed again by the Bash wrapper.
+    The wrapper sources loader.sh, starts logging, captures
+    Python stdout/stderr with tee, and preserves Python exit code.
+    """
+
     if os.environ.get("TSL3_LOADER_BOOTSTRAPPED") == "1":
         return
 
-    script_path = os.path.abspath(__file__)
-    temporary_script = None
-    temporary_loader = None
+    temporary_files = []
 
-    # Preserve process-substitution input
-    if script_path.startswith(("/dev/fd/", "/proc/self/fd/")):
-        fd, temporary_script = tempfile.mkstemp(
-            prefix="fix_backup_day_",
-            suffix=".py"
+    try:
+        # --------------------------------------------------
+        # Make script accessible when invoked via /dev/fd
+        # --------------------------------------------------
+
+        script_path = os.path.abspath(__file__)
+
+        if script_path.startswith(("/dev/fd/", "/proc/self/fd/")):
+            fd, script_temp = tempfile.mkstemp(
+                prefix="fix_backup_day_",
+                suffix=".py"
+            )
+
+            with os.fdopen(fd, "wb") as destination:
+                with open(__file__, "rb") as source:
+                    destination.write(source.read())
+
+            script_path = script_temp
+            temporary_files.append(script_temp)
+
+        # --------------------------------------------------
+        # Find local loader.sh or download it
+        # --------------------------------------------------
+
+        configured_loader = os.environ.get("TSL3_LOADER_PATH", "")
+
+        local_loader = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "loader.sh"
         )
-        with os.fdopen(fd, "wb") as script_file:
-            with open(__file__, "rb") as source_file:
-                script_file.write(source_file.read())
 
-        script_path = temporary_script
+        if configured_loader and os.path.isfile(configured_loader):
+            loader_path = configured_loader
 
-    local_loader = os.path.join(
-        os.path.dirname(script_path),
-        "loader.sh"
-    )
+        elif os.path.isfile(local_loader):
+            loader_path = local_loader
 
-    if os.path.isfile(local_loader) and os.access(local_loader, os.R_OK):
-        loader_path = local_loader
-    else:
-        request = urllib.request.Request(
-            "https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh?ref_type=heads",
-            headers={
-                "User-Agent": "TSL3-Backup-Calendar-Sync/1.0"
-            },
-        )
+        else:
+            result = subprocess.run(
+                [
+                    "curl",
+                    "-kfsSL",
+                    "--connect-timeout", "10",
+                    "--max-time", "30",
+                    LOADER_URL
+                ],
+                capture_output=True,
+                text=True,
+                check=True
+            )
 
-        try:
-            with urllib.request.urlopen(request, timeout=20) as response:
-                loader_content = response.read()
+            loader_content = result.stdout
 
-            if not loader_content.startswith(b"#!/usr/bin/env bash"):
+            if "log_start()" not in loader_content:
                 raise RuntimeError(
-                    "Downloaded loader.sh is not a valid Bash loader"
+                    "Downloaded loader.sh is invalid: log_start() not found"
                 )
 
-            fd, loader_path = tempfile.mkstemp(
-                prefix="tsl3-loader-",
+            if "report_run()" not in loader_content:
+                raise RuntimeError(
+                    "Downloaded loader.sh is invalid: report_run() not found"
+                )
+
+            fd, loader_temp = tempfile.mkstemp(
+                prefix="tsl3_loader_",
                 suffix=".sh"
             )
 
-            with os.fdopen(fd, "wb") as loader_file:
-                loader_file.write(loader_content)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(loader_content)
 
-            temporary_loader = loader_path
+            loader_path = loader_temp
+            temporary_files.append(loader_temp)
 
-        except Exception as exc:
-            if temporary_script and os.path.exists(temporary_script):
-                os.unlink(temporary_script)
+        # --------------------------------------------------
+        # Bash wrapper
+        # --------------------------------------------------
 
-            raise RuntimeError(
-                f"Unable to load TSL3 loader: {exc}"
-            ) from exc
-
-    bash_code = r'''
+        bash_code = r'''
 loader_path="$1"
 script_path="$2"
 shift 2
@@ -89,13 +128,24 @@ export TSL3_LOADER_BOOTSTRAPPED=1
 
 source "$loader_path" || exit 1
 
+# Use the actual Python script path in the TSL3 report.
+TSL3_SCRIPT_PATH="$script_path"
+TSL3_COMMAND_PREFIX="python3 <(curl -kLs …/fix_backup_day.py)"
+
 log_start
 
-python3 "$script_path" "$@"
-exit $?
+# Show Python output in terminal and append it to TSL3 log.
+python3 -u "$script_path" "$@" 2>&1 | tee -a "$LOG_FILE"
+
+# Capture Python exit code immediately after the pipeline.
+python_status=${PIPESTATUS[0]}
+
+# EXIT trap in loader.sh will run log_end and report_run.
+exit "$python_status"
 '''
 
-    try:
+        environment = os.environ.copy()
+
         result = subprocess.run(
             [
                 "bash",
@@ -106,29 +156,35 @@ exit $?
                 script_path,
                 *sys.argv[1:]
             ],
-            env=os.environ.copy(),
+            env=environment
         )
 
         raise SystemExit(result.returncode)
 
     finally:
-        for temporary_path in (
-            temporary_loader,
-            temporary_script
-        ):
-            if temporary_path and os.path.exists(temporary_path):
-                os.unlink(temporary_path)
+        for path in temporary_files:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 
-run_with_tsl3_loader()
+# ==========================================================
+# ORIGINAL BACKUP CALENDAR SCRIPT
+# ==========================================================
 
-
-API = "https://scripts.iranserver.com/Is_IO/API_Project/baCapChecK/CaleNdar/CaleNdar_All_Host_.json"
+API = (
+    "https://scripts.iranserver.com/Is_IO/API_Project/"
+    "baCapChecK/CaleNdar/CaleNdar_All_Host_.json"
+)
 
 CRON = "/usr/local/directadmin/data/admin/backup_crons.list"
 LOG = "/var/log/directadmin-backup-calendar-sync.log"
 
+
 # Backup servers whose ftp_ip is a raw IP without a usable reverse DNS name
+# ftp_ip -> backup server (backupNN.irandns.com)
+
 BACKUP_IPS = {
     "5.9.200.49": "backup18",
     "185.255.90.205": "backup19",
@@ -280,20 +336,13 @@ def main():
 
     hostname = socket.gethostname().split(".")[0].lower()
 
-    logging.info(
-        "Starting backup calendar sync | Host=%s",
-        hostname
-    )
+    logging.info("Starting backup calendar sync | Host=%s", hostname)
 
     if os.geteuid() != 0:
         raise RuntimeError("Run this script as root")
 
     record = get_api_data(hostname)
-
-    expected_server = str(
-        record.get("Backup Server", "")
-    ).strip().lower()
-
+    expected_server = str(record.get("Backup Server", "")).strip().lower()
     expected = get_expected(record)
 
     lines, records = read_crons()
@@ -321,9 +370,7 @@ def main():
             )
 
         actual_days = sorted(
-            int(x)
-            for x in params.get("dayofmonth", [""])[0].split(",")
-            if x
+            int(x) for x in params.get("dayofmonth", [""])[0].split(",") if x
         )
 
         expected_days = expected[path]
@@ -334,11 +381,7 @@ def main():
 
         if actual_days == expected_days:
             print("Status  : OK")
-            logging.info(
-                "%s | Already correct | Days=%s",
-                path,
-                expected_days
-            )
+            logging.info("%s | Already correct | Days=%s", path, expected_days)
             continue
 
         new_value = ",".join(str(x) for x in expected_days)
@@ -352,9 +395,7 @@ def main():
         )
 
         if count != 1:
-            raise RuntimeError(
-                f"Could not safely update {path}"
-            )
+            raise RuntimeError(f"Could not safely update {path}")
 
         changes.append({
             "index": job["index"],
@@ -367,9 +408,7 @@ def main():
 
     if not changes:
         print("\nNo changes required.")
-        logging.info(
-            "All backup schedules already match API"
-        )
+        logging.info("All backup schedules already match API")
         return
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -398,9 +437,7 @@ def main():
             change["new_days"]
         )
 
-    logging.info(
-        "Backup calendar sync completed successfully"
-    )
+    logging.info("Backup calendar sync completed successfully")
 
     print(f"\nBackup file: {backup}")
     print(f"Log file   : {LOG}")
@@ -409,7 +446,11 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if os.environ.get("TSL3_LOADER_BOOTSTRAPPED") != "1":
+            run_with_tsl3_loader()
+        else:
+            main()
+
     except Exception as e:
         logging.exception("SYNC FAILED: %s", e)
         print(f"\nERROR: {e}")
