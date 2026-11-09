@@ -1,4 +1,20 @@
-#Change Administrator Password 
+# ==========================================================
+# Script      : chage_pass.ps1
+# Description : Sets a new random password on the local Administrator account
+#               and prints it. Uses Set-LocalUser and falls back to 'net user'
+#               when that cmdlet is not available or fails.
+# Team        : Tech Support L3
+# Author      : Ar.hosseini
+# Version     : 1.0.0
+# Usage       : chage_pass.ps1
+#               e.g. iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/chage_pass.ps1)
+# Options     : (none)
+# Requires    : Administrator, Windows PowerShell 5.1 or later
+# Exit codes  : (none) errors are reported with Write-Error so that the
+#               calling PowerShell session is not closed when run via iex
+# Files       : none
+# ==========================================================
+
 # --- Settings ---
 $length = 16                # Password length (adjustable)
 $minUpper = 1

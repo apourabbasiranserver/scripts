@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-#v4
+# ==========================================================
+# Script      : fix_backup_day.py
+# Description : Synchronizes the DirectAdmin weekly backup schedule of this
+#               server (/weekly1 and /weekly2 in backup_crons.list) with the
+#               backup calendar published by the API. Wrong days of month are
+#               corrected after a timestamped backup of the cron file.
+# Team        : Tech Support L3
+# Author      : a.pourabbas
+# Version     : 4.0.0
+# Usage       : fix_backup_day.py
+# Options     : (none)
+# Requires    : root, Python 3, DirectAdmin, access to the calendar API
+# Exit codes  : 0 OK (already correct or fixed), 1 error
+# Files       : /usr/local/directadmin/data/admin/backup_crons.list (edited)
+#               /usr/local/directadmin/data/admin/backup_crons.list.bak.<timestamp>
+#               /var/log/directadmin-backup-calendar-sync.log
+# ==========================================================
 import os
 import re
 import json

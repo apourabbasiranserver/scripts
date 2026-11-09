@@ -1,4 +1,23 @@
-# create User Iranserver or Change Password iranserver and Add all privilages ☝🏻
+# ==========================================================
+# Script      : add_iranserver.ps1
+# Description : Creates the local administrator account 'iranserver' with a
+#               random password and adds it to the Administrators group. If
+#               the account already exists it is kept (profile and files are
+#               preserved): only its password is reset, it is enabled and it
+#               is added to Administrators if it is not a member yet.
+# Team        : Tech Support L3
+# Author      : Ar.hosseini
+# Version     : 1.1.0
+# Usage       : add_iranserver.ps1
+#               e.g. iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/add_iranserver.ps1)
+# Options     : (none)
+# Requires    : Administrator, Windows PowerShell 5.1 or later with the
+#               Microsoft.PowerShell.LocalAccounts module
+# Exit codes  : (none) errors are reported with Write-Error so that the
+#               calling PowerShell session is not closed when run via iex
+# Files       : none
+# ==========================================================
+
 # --- Settings ---
 $userName = "iranserver"
 $length = 16                # Password length
@@ -30,21 +49,37 @@ $passwordPlain = ($pwChars | Get-Random -Count $pwChars.Count) -join ''
 $securePassword = ConvertTo-SecureString -String $passwordPlain -AsPlainText -Force
 
 try {
-    # --- Check for existing local user and remove if present ---
+    # --- Create the user, or only reset its password if it already exists ---
+    # The account is never removed: deleting it would destroy its profile and
+    # SID-based permissions, and the script would fail halfway if the delete worked
+    # but the re-create did not.
     $existing = Get-LocalUser -Name $userName -ErrorAction SilentlyContinue
     if ($null -ne $existing) {
-        Write-Host "User '$userName' exists. Removing..."
-        Remove-LocalUser -Name $userName -ErrorAction Stop
-        Write-Host "User removed."
+        Write-Host "User '$userName' exists. Resetting password..."
+        Set-LocalUser -Name $userName -Password $securePassword -ErrorAction Stop
+        if (-not $existing.Enabled) {
+            Enable-LocalUser -Name $userName -ErrorAction Stop
+            Write-Host "User '$userName' was disabled and has been enabled."
+        }
+        Write-Host "Password of '$userName' changed."
+    }
+    else {
+        New-LocalUser -Name $userName -Password $securePassword -FullName "Iran Server Admin" -Description "Admin account created for security" -ErrorAction Stop | Out-Null
+        Write-Host "User '$userName' created."
     }
 
-    # --- Create new local user ---
-    New-LocalUser -Name $userName -Password $securePassword -FullName "Iran Server Admin" -Description "Admin account created for security" -ErrorAction Stop
-    Write-Host "User '$userName' created."
-
-    # --- Add user to Administrators group ---
-    Add-LocalGroupMember -Group "Administrators" -Member $userName -ErrorAction Stop
-    Write-Host "User '$userName' added to Administrators group."
+    # --- Add user to Administrators group (looked up by well-known SID so it
+    #     also works on non-English Windows) ---
+    $adminGroup = Get-LocalGroup -SID "S-1-5-32-544" -ErrorAction Stop
+    $isMember = Get-LocalGroupMember -Group $adminGroup -ErrorAction Stop |
+        Where-Object { $_.Name -like "*\$userName" }
+    if ($null -eq $isMember) {
+        Add-LocalGroupMember -Group $adminGroup -Member $userName -ErrorAction Stop
+        Write-Host "User '$userName' added to the $($adminGroup.Name) group."
+    }
+    else {
+        Write-Host "User '$userName' is already a member of the $($adminGroup.Name) group."
+    }
 
     # --- Output generated password ---
     Write-Host "Generated password for '$userName': $passwordPlain"
@@ -52,6 +87,3 @@ try {
 catch {
     Write-Error "An error occurred: $_"
 }
-
-
-
