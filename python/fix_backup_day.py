@@ -1,5 +1,6 @@
+
 #!/usr/bin/env python3
-#v3
+# v2
 import os
 import re
 import json
@@ -15,55 +16,108 @@ import subprocess
 from datetime import datetime
 
 
-# TSL3 loader bootstrap: source the Bash loader before running this Python script.
+# TSL3 loader bootstrap
 def run_with_tsl3_loader():
     if os.environ.get("TSL3_LOADER_BOOTSTRAPPED") == "1":
         return
 
     script_path = os.path.abspath(__file__)
-    local_loader = os.path.join(os.path.dirname(script_path), "loader.sh")
+    temporary_script = None
     temporary_loader = None
+
+    # Preserve process-substitution input
+    if script_path.startswith(("/dev/fd/", "/proc/self/fd/")):
+        fd, temporary_script = tempfile.mkstemp(
+            prefix="fix_backup_day_",
+            suffix=".py"
+        )
+        with os.fdopen(fd, "wb") as script_file:
+            with open(__file__, "rb") as source_file:
+                script_file.write(source_file.read())
+
+        script_path = temporary_script
+
+    local_loader = os.path.join(
+        os.path.dirname(script_path),
+        "loader.sh"
+    )
 
     if os.path.isfile(local_loader) and os.access(local_loader, os.R_OK):
         loader_path = local_loader
     else:
         request = urllib.request.Request(
             "https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh?ref_type=heads",
-            headers={"User-Agent": "TSL3-Backup-Calendar-Sync/1.0"},
+            headers={
+                "User-Agent": "TSL3-Backup-Calendar-Sync/1.0"
+            },
         )
+
         try:
             with urllib.request.urlopen(request, timeout=20) as response:
                 loader_content = response.read()
+
             if not loader_content.startswith(b"#!/usr/bin/env bash"):
-                raise RuntimeError("Downloaded loader.sh is not a valid Bash loader")
-            fd, loader_path = tempfile.mkstemp(prefix="tsl3-loader-", suffix=".sh")
+                raise RuntimeError(
+                    "Downloaded loader.sh is not a valid Bash loader"
+                )
+
+            fd, loader_path = tempfile.mkstemp(
+                prefix="tsl3-loader-",
+                suffix=".sh"
+            )
+
             with os.fdopen(fd, "wb") as loader_file:
                 loader_file.write(loader_content)
+
             temporary_loader = loader_path
+
         except Exception as exc:
-            raise RuntimeError(f"Unable to load TSL3 loader: {exc}") from exc
+            if temporary_script and os.path.exists(temporary_script):
+                os.unlink(temporary_script)
+
+            raise RuntimeError(
+                f"Unable to load TSL3 loader: {exc}"
+            ) from exc
 
     bash_code = r'''
 loader_path="$1"
 script_path="$2"
 shift 2
+
 export TSL3_SCRIPT_NAME="fix_backup_day"
 export TSL3_LOADER_BOOTSTRAPPED=1
+
 source "$loader_path" || exit 1
+
 log_start
+
 python3 "$script_path" "$@"
 exit $?
 '''
+
     try:
         result = subprocess.run(
-            ["bash", "-c", bash_code, script_path,
-             loader_path, script_path, *sys.argv[1:]],
+            [
+                "bash",
+                "-c",
+                bash_code,
+                "tsl3-bootstrap",
+                loader_path,
+                script_path,
+                *sys.argv[1:]
+            ],
             env=os.environ.copy(),
         )
+
         raise SystemExit(result.returncode)
+
     finally:
-        if temporary_loader and os.path.exists(temporary_loader):
-            os.unlink(temporary_loader)
+        for temporary_path in (
+            temporary_loader,
+            temporary_script
+        ):
+            if temporary_path and os.path.exists(temporary_path):
+                os.unlink(temporary_path)
 
 
 run_with_tsl3_loader()
@@ -75,7 +129,6 @@ CRON = "/usr/local/directadmin/data/admin/backup_crons.list"
 LOG = "/var/log/directadmin-backup-calendar-sync.log"
 
 # Backup servers whose ftp_ip is a raw IP without a usable reverse DNS name
-# ftp_ip -> backup server (backupNN.irandns.com)
 BACKUP_IPS = {
     "5.9.200.49": "backup18",
     "185.255.90.205": "backup19",
@@ -85,6 +138,7 @@ BACKUP_IPS = {
     "185.255.90.104": "backup25",
 }
 
+
 def setup_logger():
     logging.basicConfig(
         filename=LOG,
@@ -92,8 +146,10 @@ def setup_logger():
         format="%(asctime)s | %(levelname)s | %(message)s"
     )
 
+
 def encode_value(value):
     return "".join("%%%02X" % b for b in value.encode())
+
 
 def get_api_data(hostname):
     req = urllib.request.Request(
@@ -115,6 +171,7 @@ def get_api_data(hostname):
         )
 
     return matches[0]
+
 
 def get_expected(record):
     result = {}
@@ -146,6 +203,7 @@ def get_expected(record):
 
     return result
 
+
 def server_name(ftp_ip):
     ftp_ip = ftp_ip.strip().lower()
 
@@ -163,6 +221,7 @@ def server_name(ftp_ip):
         raise RuntimeError(
             f"Cannot map FTP IP {ftp_ip} to a backup server; add it to BACKUP_IPS"
         )
+
 
 def read_crons():
     with open(CRON, "r") as f:
@@ -190,6 +249,7 @@ def read_crons():
 
     return lines, records
 
+
 def atomic_write(lines):
     original = os.stat(CRON)
 
@@ -214,18 +274,26 @@ def atomic_write(lines):
             os.unlink(temp_path)
         raise
 
+
 def main():
     setup_logger()
 
     hostname = socket.gethostname().split(".")[0].lower()
 
-    logging.info("Starting backup calendar sync | Host=%s", hostname)
+    logging.info(
+        "Starting backup calendar sync | Host=%s",
+        hostname
+    )
 
     if os.geteuid() != 0:
         raise RuntimeError("Run this script as root")
 
     record = get_api_data(hostname)
-    expected_server = str(record.get("Backup Server", "")).strip().lower()
+
+    expected_server = str(
+        record.get("Backup Server", "")
+    ).strip().lower()
+
     expected = get_expected(record)
 
     lines, records = read_crons()
@@ -253,7 +321,9 @@ def main():
             )
 
         actual_days = sorted(
-            int(x) for x in params.get("dayofmonth", [""])[0].split(",") if x
+            int(x)
+            for x in params.get("dayofmonth", [""])[0].split(",")
+            if x
         )
 
         expected_days = expected[path]
@@ -264,7 +334,11 @@ def main():
 
         if actual_days == expected_days:
             print("Status  : OK")
-            logging.info("%s | Already correct | Days=%s", path, expected_days)
+            logging.info(
+                "%s | Already correct | Days=%s",
+                path,
+                expected_days
+            )
             continue
 
         new_value = ",".join(str(x) for x in expected_days)
@@ -278,7 +352,9 @@ def main():
         )
 
         if count != 1:
-            raise RuntimeError(f"Could not safely update {path}")
+            raise RuntimeError(
+                f"Could not safely update {path}"
+            )
 
         changes.append({
             "index": job["index"],
@@ -291,7 +367,9 @@ def main():
 
     if not changes:
         print("\nNo changes required.")
-        logging.info("All backup schedules already match API")
+        logging.info(
+            "All backup schedules already match API"
+        )
         return
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -320,11 +398,14 @@ def main():
             change["new_days"]
         )
 
-    logging.info("Backup calendar sync completed successfully")
+    logging.info(
+        "Backup calendar sync completed successfully"
+    )
 
     print(f"\nBackup file: {backup}")
     print(f"Log file   : {LOG}")
     print("\nFINAL STATUS: FIXED")
+
 
 if __name__ == "__main__":
     try:
