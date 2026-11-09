@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-#v3
+#v4
 import os
 import re
 import json
@@ -180,7 +180,7 @@ def read_crons():
         _, query = line.strip().split("=", 1)
         params = urllib.parse.parse_qs(query)
 
-        path = params.get("ftp_path", [""])[0]
+        path = params.get("ftp_path", [""])[0].strip().rstrip("/")
 
         if path not in ("/weekly1", "/weekly2"):
             continue
