@@ -2,29 +2,18 @@
 # SonarQube Security Scan — تمپلیت مستقل (standalone)
 # نسخه: single-file — نیازی به include یا دسترسی به هیچ پروژه‌ی دیگری نیست.
 #
-# نحوه‌ی استفاده:
-#   - اگه پروژه‌تون از قبل .gitlab-ci.yml نداره: این فایل رو عیناً به‌عنوان
-#     .gitlab-ci.yml تو ریشه‌ی پروژه قرار بدید.
-#   - اگه از قبل .gitlab-ci.yml دارید: محتوای این فایل رو به فایل خودتون
-#     اضافه کنید (نه جایگزین). حتماً:
-#       ۱. نام سه استیج زیر (sonar-prepare, sonar-scan, sonar-report-cleanup)
-#          رو به لیست stages موجود پروژه‌تون هم اضافه کنید.
-#       ۲. اگه پروژه‌تون از قبل یه job با یکی از این سه اسم داره، این سه رو
-#          به اسم دیگه‌ای تغییر بدید تا تداخل نشه.
-#
-# پیش‌نیازها (این بخش‌ها رو باید از تیم پلتفرم/امنیت بخواید):
-#   ۱. متغیرهای SONAR_HOST_URL و SONAR_ADMIN_TOKEN باید تو
-#      Settings → CI/CD → Variables پروژه‌ی شما (به‌صورت Protected + Masked)
-#      تعریف بشن.
-#   ۲. باید یک GitLab Runner با تگ "sonar-scan" برای پروژه/گروه شما فعال باشه.
-#   ۳. برنچی که پایپ‌لاین روش اجرا می‌شه (مثلاً main) باید Protected باشه،
-#      وگرنه متغیرهای بالا به job پاس داده نمی‌شن.
+# پیش‌نیازها:
+#   ۱. متغیرهای SONAR_HOST_URL و SONAR_ADMIN_TOKEN (Protected + Masked)
+#   ۲. GitLab Runner با تگ "sonar-scan"
+#   ۳. برنچ پایپ‌لاین (مثلاً main) باید Protected باشه
+#   ۴. برای ایمیل: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, MAIL_FROM
 # =============================================================================
 
 stages:
   - sonar-prepare
   - sonar-scan
   - sonar-report-cleanup
+  - sonar-notify
   - readme-check
 
 sonar-prepare:
@@ -43,14 +32,12 @@ sonar-prepare:
       : "${SONAR_ADMIN_TOKEN:?SONAR_ADMIN_TOKEN تعریف نشده}"
       : "${CI_PROJECT_PATH:?این اسکریپت باید داخل GitLab CI اجرا بشه}"
 
-      # حذف اسلش انتهایی احتمالی از SONAR_HOST_URL تا مسیر API دوبل‌اسلش نشه
       SONAR_HOST_URL="${SONAR_HOST_URL%/}"
 
       PROJECT_KEY="$(echo "${CI_PROJECT_PATH}" | tr '/' '-')-${CI_PIPELINE_ID}"
       PROJECT_NAME="${CI_PROJECT_NAME}"
       TOKEN_NAME="ci-scan-${CI_PIPELINE_ID}"
 
-      # پاکسازی idempotent از اجرای قبلی احتمالی (مثلاً بعد از retry)
       echo "== پاکسازی احتیاطی از باقیمانده‌ی احتمالی اجرای قبلی =="
       curl -s -u "${SONAR_ADMIN_TOKEN}:" -X POST \
         "${SONAR_HOST_URL}/api/user_tokens/revoke" \
@@ -102,7 +89,7 @@ sonar-scan:
   needs:
     - sonar-prepare
   variables:
-    GIT_DEPTH: "0"          # sonar برای تحلیل درست به تاریخچه کامل نیاز داره
+    GIT_DEPTH: "0"
   script:
     - >
       sonar-scanner
@@ -136,8 +123,6 @@ sonar-report-cleanup:
     - |
       bash <<'SONAR_CLEANUP_EOF'
       set -uo pipefail
-      # عمداً از set -e استفاده نشده تا حتی اگه یک مرحله خطا داد،
-      # اسکریپت حتماً به مرحله‌ی پاکسازی (revoke + delete) برسه.
 
       : "${SONAR_HOST_URL:?SONAR_HOST_URL تعریف نشده}"
       : "${SONAR_ADMIN_TOKEN:?SONAR_ADMIN_TOKEN تعریف نشده}"
@@ -232,6 +217,83 @@ sonar-report-cleanup:
     expire_in: 7 days
     paths:
       - sonar-report.txt
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# =============================================================================
+# ارسال خلاصه‌ی گزارش به ایمیل (بعد از cleanup، حتی اگر Quality Gate رد شده باشه)
+# =============================================================================
+sonar-notify:
+  stage: sonar-notify
+  image: alpine:3.19
+  tags:
+    - sonar-scan
+  needs:
+    - job: sonar-report-cleanup
+      artifacts: true
+  when: always
+  variables:
+    MAIL_TO: "tsl3@iranserver.com"
+  before_script:
+    - apk add --no-cache curl bash coreutils >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq curl bash)
+  script:
+    - |
+      bash <<'SONAR_NOTIFY_EOF'
+      set -uo pipefail
+
+      : "${SMTP_HOST:?SMTP_HOST تعریف نشده}"
+      : "${SMTP_USER:?SMTP_USER تعریف نشده}"
+      : "${SMTP_PASSWORD:?SMTP_PASSWORD تعریف نشده}"
+      SMTP_PORT="${SMTP_PORT:-587}"
+      MAIL_FROM="${MAIL_FROM:-${SMTP_USER}}"
+
+      REPORT_FILE="sonar-report.txt"
+      if [ -f "${REPORT_FILE}" ]; then
+        if grep -q '✅' "${REPORT_FILE}"; then RESULT="PASSED"; else RESULT="FAILED"; fi
+        ISSUE_LINE=$(grep -E 'مشکل پیدا شد|هیچ مشکلی' "${REPORT_FILE}" | head -n1)
+        QG_LINE=$(grep '^Quality Gate:' "${REPORT_FILE}" | head -n1)
+        BODY_REPORT=$(head -c 20000 "${REPORT_FILE}")
+      else
+        RESULT="NO REPORT"
+        ISSUE_LINE="گزارشی تولید نشد"
+        QG_LINE=""
+        BODY_REPORT=""
+      fi
+
+      SUBJECT="[SonarQube] ${RESULT} - ${CI_PROJECT_PATH} (${CI_COMMIT_SHORT_SHA})"
+      MAIL_FILE="mail.txt"
+      {
+        echo "From: ${MAIL_FROM}"
+        echo "To: ${MAIL_TO}"
+        echo "Subject: =?UTF-8?B?$(printf '%s' "${SUBJECT}" | base64 -w0)?="
+        echo "MIME-Version: 1.0"
+        echo "Content-Type: text/plain; charset=UTF-8"
+        echo "Content-Transfer-Encoding: 8bit"
+        echo ""
+        echo "خلاصه‌ی اسکن امنیتی SonarQube"
+        echo "------------------------------"
+        echo "پروژه    : ${CI_PROJECT_PATH}"
+        echo "برنچ     : ${CI_COMMIT_REF_NAME}"
+        echo "commit   : ${CI_COMMIT_SHORT_SHA}"
+        echo "نتیجه    : ${RESULT}"
+        echo "${ISSUE_LINE}"
+        echo "${QG_LINE}"
+        echo "پایپ‌لاین : ${CI_PIPELINE_URL}"
+        echo ""
+        echo "------ گزارش کامل ------"
+        echo "${BODY_REPORT}"
+      } > "${MAIL_FILE}"
+
+      curl -sS --ssl-reqd \
+        --url "smtp://${SMTP_HOST}:${SMTP_PORT}" \
+        --user "${SMTP_USER}:${SMTP_PASSWORD}" \
+        --mail-from "${MAIL_FROM}" \
+        --mail-rcpt "${MAIL_TO}" \
+        --upload-file "${MAIL_FILE}" \
+        && echo "ایمیل ارسال شد به ${MAIL_TO}" \
+        || { echo "ارسال ایمیل ناموفق بود" >&2; exit 1; }
+      SONAR_NOTIFY_EOF
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
