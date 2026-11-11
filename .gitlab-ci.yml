@@ -299,9 +299,18 @@ sonar-notify:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
 # =============================================================================
-# README check — fails if README.md is out of date with the scripts in the repo.
-# Fix locally with: python3 lib/gen_readme.py
-# Independent of the sonar jobs (needs: []), so it runs even if they fail.
+# README index — keeps the generated script index in README.md up to date.
+# Both jobs are independent of the sonar jobs (needs: []).
+#
+# readme-check (merge requests): warning only, never blocks the pipeline.
+#   Fix locally with: python3 lib/gen_readme.py
+#
+# readme-sync (default branch): regenerates README.md and pushes it back with a
+#   "[skip ci]" commit, so nobody has to run the generator by hand (also covers
+#   commits made from the GitLab web editor).
+#   Needs a CI/CD variable README_BOT_TOKEN (Masked): a project access token with
+#   scope write_repository and a role allowed to push to the default branch.
+#   Without the token the job only warns (orange), it never fails the pipeline.
 # =============================================================================
 readme-check:
   stage: readme-check
@@ -309,8 +318,39 @@ readme-check:
   tags:
     - sonar-scan
   needs: []
+  allow_failure: true
   script:
     - python3 lib/gen_readme.py --check
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+readme-sync:
+  stage: readme-check
+  image: python:3.12-alpine
+  tags:
+    - sonar-scan
+  needs: []
+  allow_failure: true
+  before_script:
+    - apk add --no-cache git >/dev/null
+    - git config --global --add safe.directory "${CI_PROJECT_DIR}"
+  script:
+    - python3 lib/gen_readme.py
+    - |
+      if git diff --quiet -- README.md; then
+        echo "README.md is up to date, nothing to commit."
+        exit 0
+      fi
+      if [ -z "${README_BOT_TOKEN:-}" ]; then
+        echo "README.md is out of date, but README_BOT_TOKEN is not set. Run: python3 lib/gen_readme.py" >&2
+        git diff -- README.md | head -60 >&2
+        exit 1
+      fi
+      git config user.name "readme-bot"
+      git config user.email "readme-bot@${CI_SERVER_HOST}"
+      git add README.md
+      git commit -q -m "Update README script index [skip ci]"
+      git push -q "https://readme-bot:${README_BOT_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" "HEAD:${CI_DEFAULT_BRANCH}"
+      echo "README.md updated and pushed."
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_MESSAGE !~ /\[skip ci\]/'
