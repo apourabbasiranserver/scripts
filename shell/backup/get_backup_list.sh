@@ -15,11 +15,13 @@ log_start
 # Description : Builds the list of backup archives stored in the weekly
 #               directories of this backup server (DirectAdmin, cPanel and
 #               Plesk) together with the latest cluster user size logs, and
-#               uploads them over FTP to the central server. The previous
-#               list is kept when no backup is found.
+#               uploads them over FTP to the central server. cPanel servers
+#               have no size log, so their user list is built from the newest
+#               backup directories. The previous list is kept when no backup
+#               is found.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.1.0
+# Version     : 1.2.0
 # Usage       : get_backup_list.sh [--dry-run] [-h|--help] [-V|--version]
 # Options     : --dry-run       Build the list but do not touch the FTP server
 #               -h, --help      Show usage
@@ -32,15 +34,18 @@ log_start
 #               /home/iolog/cluster_bck_log/cluster_user_sizes-*.log (read)
 # ==========================================================
 
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 
 # -------------- CONSTANTS / GLOBAL VARIABLES --------------
 CRED_FILE="/root/.backup_ftp.cred"
 LOG_DIR="/home/iolog/cluster_bck_log"
 KEEP_DAYS=35
+# cPanel servers without a cluster log: users are taken from the newest N backup cycles.
+CPANEL_KEEP_CYCLES=2
 # Values that end up inside lftp command files: no quotes, spaces or control characters.
 FTP_VALUE_REGEX='^[A-Za-z0-9._@:/+=%,-]+$'
 SERVER_NAME_REGEX='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+CPANEL_USER_REGEX='^[A-Za-z0-9][A-Za-z0-9._-]*$'
 REMOTE_USERS_FILE_REGEX='^[A-Za-z0-9][A-Za-z0-9._-]*_users_([0-9]{4}-[0-9]{2}-[0-9]{2})\.txt$'
 
 WORKDIR=""
@@ -52,6 +57,7 @@ ENTRIES=0
 USERS_META=""
 UPLOAD_CMDS=""
 PRUNE_CMDS=""
+declare -A HAS_LOG=()
 LFTP_BASE=""
 FTP_HOST=""
 FTP_USER=""
@@ -264,19 +270,84 @@ prepare_user_logs() {
             date_src="mtime"
         fi
 
-        USERS_META+="#USERS | $server_name | log_date=$log_date | src=$date_src"$'\n'
-
-        dated="${server_name}_users_${log_date}.txt"
-        stable="${server_name}_users.txt"
-        # Dated copy (idempotent: a stale log keeps overwriting the same dated name).
-        UPLOAD_CMDS+="put \"$filepath\" -o \".$dated.tmp\""$'\n'
-        UPLOAD_CMDS+="rm -f \"$dated\""$'\n'
-        UPLOAD_CMDS+="mv \".$dated.tmp\" \"$dated\""$'\n'
-        # Stable copy for the current panel.
-        UPLOAD_CMDS+="put \"$filepath\" -o \".$stable.tmp\""$'\n'
-        UPLOAD_CMDS+="rm -f \"$stable\""$'\n'
-        UPLOAD_CMDS+="mv \".$stable.tmp\" \"$stable\""$'\n'
+        HAS_LOG["${server_name,,}"]=1
+        queue_users_file "$filepath" "$server_name" "$log_date" "$date_src"
     done <<< "$latest_logs"
+    return 0
+}
+
+# Function    : queue_users_file
+# Description : Adds the "#USERS" metadata line and the lftp commands that upload a
+#               users file as a dated copy and a stable copy.
+# Arguments   : $1 - Local users file, $2 - Server name, $3 - Date (YYYY-MM-DD), $4 - Date source
+# Returns     : 0 always
+queue_users_file() {
+    local filepath="$1" server_name="$2" log_date="$3" date_src="$4"
+    local dated="${server_name}_users_${log_date}.txt"
+    local stable="${server_name}_users.txt"
+
+    USERS_META+="#USERS | $server_name | log_date=$log_date | src=$date_src"$'\n'
+    # Dated copy (idempotent: a stale log keeps overwriting the same dated name).
+    UPLOAD_CMDS+="put \"$filepath\" -o \".$dated.tmp\""$'\n'
+    UPLOAD_CMDS+="rm -f \"$dated\""$'\n'
+    UPLOAD_CMDS+="mv \".$dated.tmp\" \"$dated\""$'\n'
+    # Stable copy for the current panel.
+    UPLOAD_CMDS+="put \"$filepath\" -o \".$stable.tmp\""$'\n'
+    UPLOAD_CMDS+="rm -f \"$stable\""$'\n'
+    UPLOAD_CMDS+="mv \".$stable.tmp\" \"$stable\""$'\n'
+    return 0
+}
+
+# Function    : prepare_cpanel_user_lists
+# Description : cPanel servers have no cluster user size log, so their users would never
+#               reach the panel. For every cPanel owner that has no log, the user list is
+#               built from the cpmove archives of its newest $CPANEL_KEEP_CYCLES backup
+#               directories (weekly*/<date>/), written as a names-only users file
+#               (sizes are unknown) and queued for upload like a normal log.
+# Arguments   : None
+# Returns     : 0 always
+prepare_cpanel_user_lists() {
+    local owner user today file count
+    local -A owner_users=()
+    local -A owner_count=()
+
+    today=$(date +%F)
+
+    # owner<TAB>user pairs of the newest cycles. A cycle is the directory that holds
+    # the cpmove file; names such as 2026_11_09 sort correctly as plain text.
+    while IFS=$'\t' read -r owner user; do
+        [[ -z "$owner" || -z "$user" ]] && continue
+        [[ -n "${HAS_LOG[${owner,,}]:-}" ]] && continue
+        if ! check_regex "$owner" "$SERVER_NAME_REGEX" || ! check_regex "$user" "$CPANEL_USER_REGEX"; then
+            echo_warning "Skipping cPanel user with an unsupported name: ${owner}/${user}"
+            continue
+        fi
+        owner_users[$owner]+="'${user}', "
+        owner_count[$owner]=$(( ${owner_count[$owner]:-0} + 1 ))
+    done < <(
+        awk -F' [|] ' '
+            $6 == "CPanel" {
+                n = split($7, a, "/")
+                if (n >= 2 && $1 != "" && $3 != "") print $3 "\t" a[n - 1] "\t" $1
+            }' "$BODY" \
+            | LC_ALL=C sort -t $'\t' -k1,1 -k2,2r \
+            | awk -F'\t' -v keep="$CPANEL_KEEP_CYCLES" '
+                $1 != owner { owner = $1; last = ""; rank = 0 }
+                $2 != last  { last = $2; rank++ }
+                rank <= keep { print $1 "\t" $3 }' \
+            | LC_ALL=C sort -u
+    )
+
+    [[ ${#owner_users[@]} -eq 0 ]] && return 0
+
+    for owner in "${!owner_users[@]}"; do
+        file="${WORKDIR}/cpanel_${owner}_users.txt"
+        count=${owner_count[$owner]}
+        user="${owner_users[$owner]}"
+        printf '[%s]\n' "${user%, }" > "$file" || continue
+        queue_users_file "$file" "$owner" "$today" "backups"
+        echo_info "cPanel server without a user log: ${owner} (${count} users from backups)"
+    done
     return 0
 }
 
@@ -386,6 +457,7 @@ main() {
     fi
 
     prepare_user_logs
+    prepare_cpanel_user_lists
     build_final_list || { echo_error "Cannot write the final list."; return "$TSL3_EXIT_ERROR"; }
 
     if [[ "$TSL3_DRY_RUN" == "true" ]]; then
