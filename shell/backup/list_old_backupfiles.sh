@@ -11,7 +11,8 @@ log_start
 # ==========================================================
 # Script      : list_old_backupfiles.sh
 # Description : Reports backup archives older than 60 days in the weekly
-#               directories of DirectAdmin backup servers (/home/lh*/weekly*).
+#               directories of DirectAdmin backup servers: /home/lh*/weekly*
+#               (.tar.gz, .tar.zst) and /home/wh*/weekly* (.zip).
 # Team        : Tech Support L3
 # Author      : sh.rahimpour
 # Version     : 1.0.0
@@ -19,7 +20,7 @@ log_start
 # Options     : -h, --help      Show usage
 #               -V, --version   Show script version
 # Requires    : find, du, stat, awk, sed, sort, uniq, grep; read access to
-#               /home/lh* (normally root). Read-only, nothing is deleted.
+#               /home/lh* and /home/wh* (normally root). Read-only, nothing is deleted.
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
 # Files       : none
 # ==========================================================
@@ -99,6 +100,17 @@ main() {
             -print)
     fi
 
+    shopt -s nullglob
+    search_dirs=(/home/wh*/weekly*)
+    shopt -u nullglob
+    if [[ ${#search_dirs[@]} -gt 0 ]]; then
+        mapfile -t -O "${#files[@]}" files < <(find "${search_dirs[@]}" \
+            -type f \
+            -name "*.zip" \
+            -mtime +"$MAX_AGE_DAYS" \
+            -print)
+    fi
+
     if [[ ${#files[@]} -eq 0 ]]; then
         echo_info "nothing found"
         return "$TSL3_EXIT_OK"
@@ -119,10 +131,10 @@ main() {
     echo_info "$total"
 
     echo_info "===== Count per Home Folder ====="
-    # Field 3 of /home/lhNNN/... is "lhNNN"; strip "lh" and count files per id.
+    # Field 3 of /home/lhNNN/... (or /home/whNNN/...) is the home folder name; count files per folder.
     while read -r count id; do
-        echo_message "lh${id}    ${count}"
-    done < <(printf '%s\n' "${files[@]}" | awk -F'/' '{print $3}' | sed 's/^lh//' | sort | uniq -c)
+        echo_message "${id}    ${count}"
+    done < <(printf '%s\n' "${files[@]}" | awk -F'/' '{print $3}' | sort | uniq -c)
     return "$TSL3_EXIT_OK"
 }
 
