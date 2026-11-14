@@ -33,6 +33,7 @@ Frequently used scripts. Every command below runs the script directly from the r
 | [fix_apache_pcre2.sh](shell/fix_apache_pcre2.sh) | Install PCRE2 development files, expose pcre2-config in /usr/local/bin when absent, validate it, and rebuild Apache via DirectAdmin. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/fix_apache_pcre2.sh)` |
 | [fix_pam.sh](shell/fix_pam.sh) | Comments out the '-session optional pam_systemd.so' line in every file under /etc/pam.d. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/fix_pam.sh)` |
 | [rclocal-aapanel-Hetzner.sh](shell/rclocal-aapanel-Hetzner.sh) | First-boot script for Hetzner servers with aaPanel. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/rclocal-aapanel-Hetzner.sh)` |
+| [suspend_list.sh](shell/suspend_list.sh) | Lists all DirectAdmin users with type, plan, disk usage, plan quota/bandwidth and creation date. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/suspend_list.sh)` |
 | [update_kernel_check.sh](shell/update_kernel_check.sh) | Updates all packages (dnf or apt), reports update errors, lists installed kernels, the running kernel and the default kernel after reboot, checks /boot free space and the health of the latest installed kernel, then advises on a reboot. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/update_kernel_check.sh)` |
 
 ### shell/backup
