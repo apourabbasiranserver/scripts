@@ -35,6 +35,10 @@ API = "https://scripts.iranserver.com/Is_IO/API_Project/baCapChecK/CaleNdar/Cale
 CRON = "/usr/local/directadmin/data/admin/backup_crons.list"
 LOG = "/var/log/directadmin-backup-calendar-sync.log"
 
+WEEKLY1 = "/weekly1"
+WEEKLY2 = "/weekly2"
+WEEKLY_PATHS = (WEEKLY1, WEEKLY2)
+
 # Backup servers whose ftp_ip is a raw IP without a usable reverse DNS name
 # ftp_ip -> backup server (backupNN.irandns.com)
 BACKUP_IPS = {
@@ -139,8 +143,8 @@ def get_expected(record):
     result = {}
 
     for path, keys in {
-        "/weekly1": ("weekly1", "weekly1__1"),
-        "/weekly2": ("weekly2", "weekly2__1")
+        WEEKLY1: ("weekly1", "weekly1__1"),
+        WEEKLY2: ("weekly2", "weekly2__1")
     }.items():
 
         days = []
@@ -198,7 +202,7 @@ def read_crons():
 
         path = params.get("ftp_path", [""])[0].strip().rstrip("/")
 
-        if path not in ("/weekly1", "/weekly2"):
+        if path not in WEEKLY_PATHS:
             continue
 
         records.setdefault(path, []).append({
@@ -251,7 +255,7 @@ def main():
 
     changes = []
 
-    for path in ("/weekly1", "/weekly2"):
+    for path in WEEKLY_PATHS:
 
         jobs = records.get(path, [])
 
