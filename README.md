@@ -8,6 +8,8 @@ Frequently used scripts. Every command below runs the script directly from the r
 
 | Script | Description | Run |
 |---|---|---|
+| [Fix-CVE-2026-111497-DotNet-Runtimes.ps1](powershells/Fix-CVE-2026-111497-DotNet-Runtimes.ps1) | Audits and installs patched .NET and ASP.NET Core shared runtimes for x64 and x86. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/Fix-CVE-2026-111497-DotNet-Runtimes.ps1)` |
+| [Fix-CVE-2026-114146-114149-ASPNETCore.ps1](powershells/Fix-CVE-2026-114146-114149-ASPNETCore.ps1) | Audits and installs patched ASP.NET Core shared runtimes to address CVE-2026-114146 (SignalR Identity Binding) and CVE-2026-114149 (Multipart Form DoS). | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/Fix-CVE-2026-114146-114149-ASPNETCore.ps1)` |
 | [Fix-MailEnableAppPool.ps1](powershells/Fix-MailEnableAppPool.ps1) | Diagnoses and fixes HTTP 503 (AppOffline) on the MailEnable web services (WebAdmin :8383, WebMail, ActiveSync) caused by an invalid IME_ADMIN identity on the MailEnable IIS app pools. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/Fix-MailEnableAppPool.ps1)` |
 | [add_iranserver.ps1](powershells/add_iranserver.ps1) | Creates the local administrator account 'iranserver' with a random password and adds it to the Administrators group. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/add_iranserver.ps1)` |
 | [chage_pass.ps1](powershells/chage_pass.ps1) | Sets a new random password on the local Administrator account and prints it. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/chage_pass.ps1)` |
