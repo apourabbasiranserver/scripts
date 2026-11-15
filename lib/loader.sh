@@ -3,7 +3,7 @@
 # ==========================================================
 # Tech Support L3 - Loader Library (loader.sh)
 # Team    : Tech Support L3
-# Version : 1.0.5
+# Version : 1.1.0
 # Location: https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh
 # Purpose : Shared logging, helpers and error handling for
 #           all TSL3 Bash scripts. Load it right after the
@@ -42,6 +42,11 @@ TSL3_FILES_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/files"
 #   TSL3_REPORT_TOKEN only if «توکن گزارش اجرای اسکریپت‌ها» is set in the panel
 #   TSL3_MAIL_TO      recipient ("" = no email)
 #   TSL3_MAIL_ON      all (every run) | failed (failed / cancelled runs only) | off
+#   TSL3_MAIL_TIMEOUT seconds the mail submission may take (default 10). The email is submitted BEFORE the panel
+#                     report so that its outcome can be sent to the panel as "mail_status" / "mail_detail":
+#                     accepted | failed | timeout | unavailable | skipped. "accepted" means the local
+#                     sendmail-compatible transport (Exim, Postfix, msmtp ...) took the message; it does NOT prove
+#                     that it reached the inbox. Diagnostics go to the run log only, never to the terminal.
 #   TSL3_SKIP_REPORT  true for runs that should not be reported (e.g. -h / --help)
 #   TSL3_REPORT_LOG   true = also upload the full log of the run to the panel (signed-in users only see it)
 #   TSL3_MAIL_LOG_LINES  last lines of the log put in the email of a failed run (0 = none)
@@ -53,6 +58,9 @@ TSL3_PANEL_URL="${TSL3_PANEL_URL:-http://dash.techsup.ir:3000}"
 TSL3_REPORT_TOKEN="${TSL3_REPORT_TOKEN:-}"
 TSL3_MAIL_TO="${TSL3_MAIL_TO:-tsl3@iranserver.com}"
 TSL3_MAIL_ON="${TSL3_MAIL_ON:-all}"
+TSL3_MAIL_TIMEOUT="${TSL3_MAIL_TIMEOUT:-10}"
+TSL3_MAIL_STATUS="skipped"
+TSL3_MAIL_DETAIL=""
 TSL3_SKIP_REPORT="${TSL3_SKIP_REPORT:-false}"
 TSL3_REPORTED=false
 # Run context, taken when the loader is sourced: the script's own arguments ("$@" of a sourced file are the
@@ -220,19 +228,76 @@ tsl3_safe_args() {
     TSL3_INPUTS_JSON="[${json}]"
 }
 
+# Function    : tsl3_mail_result
+# Description : Records the outcome of the email attempt (TSL3_MAIL_STATUS / TSL3_MAIL_DETAIL, sent to the panel)
+#               and writes it to the run log only. The detail is one short line: control characters removed,
+#               secrets redacted, capped at 200 characters. Message bodies and configs are never logged.
+# Arguments   : $1 - status (accepted | failed | timeout | unavailable | skipped), $2 - detail
+tsl3_mail_result() {
+    TSL3_MAIL_STATUS="$1"
+    TSL3_MAIL_DETAIL="$(printf '%s' "$2" | tr '\r\n\t' '   ' | tr -d '\000-\037' \
+        | sed -E 's/(pass(word)?|passwd|token|secret|auth[a-z]*)([=: ]+)[^ ]+/\1\3****/Ig' | cut -c1-200)"
+    echo_log_only "Email report: status=${TSL3_MAIL_STATUS} - ${TSL3_MAIL_DETAIL}"
+}
+
+# Function    : tsl3_mail_transport
+# Description : Names the sendmail-compatible implementation behind a command (msmtp, exim, postfix ...).
+# Arguments   : $1 - path of the sendmail command
+tsl3_mail_transport() {
+    local real
+    real="$(readlink -f "$1" 2>/dev/null)"
+    real="$(basename "${real:-$1}")"
+    case "$real" in
+        *msmtp*)  echo "msmtp" ;;
+        *exim*)   echo "exim" ;;
+        *postfix*) echo "postfix" ;;
+        *)        echo "$real" ;;
+    esac
+}
+
 # Function    : report_mail
-# Description : Emails the run's result to TSL3_MAIL_TO through the server's sendmail
-#               (Exim on DirectAdmin / cPanel), in the background.
+# Description : Emails the run's result to TSL3_MAIL_TO through the server's sendmail-compatible command
+#               (Exim on DirectAdmin / cPanel, msmtp or Postfix elsewhere). The submission is synchronous with a
+#               strict timeout (TSL3_MAIL_TIMEOUT) so its outcome is known before the panel report is sent.
+#               It never changes the exit code. A zero exit of sendmail means the local transport ACCEPTED the
+#               message (queued or relayed); final delivery to the inbox is asynchronous and not confirmed here.
+#               Local SMTP ports (25/465/587) do not have to listen: msmtp talks to its relay directly.
+#               Sets TSL3_MAIL_STATUS / TSL3_MAIL_DETAIL.
 # Arguments   : $1 - exit code, $2 - status, $3 - duration (s), $4 - server IP, $5 - arguments (secrets hidden)
 report_mail() {
-    local code="$1" status="$2" duration="$3" ip="$4" args="$5" sendmail host fqdn
-    [[ -n "$TSL3_MAIL_TO" && "$TSL3_MAIL_ON" != "off" ]] || return 0
-    [[ "$TSL3_MAIL_ON" == "failed" && "$status" == "success" ]] && return 0
+    local code="$1" status="$2" duration="$3" ip="$4" args="$5"
+    local sendmail host fqdn transport errfile="" rc had_e=false timeout_s="$TSL3_MAIL_TIMEOUT" err=""
+    TSL3_MAIL_STATUS="skipped"
+    TSL3_MAIL_DETAIL=""
+
+    if [[ -z "$TSL3_MAIL_TO" || "$TSL3_MAIL_ON" == "off" ]]; then
+        tsl3_mail_result "skipped" "email disabled (TSL3_MAIL_TO empty or TSL3_MAIL_ON=off)"
+        return 0
+    fi
+    if [[ "$TSL3_MAIL_ON" == "failed" && "$status" == "success" ]]; then
+        tsl3_mail_result "skipped" "TSL3_MAIL_ON=failed and the run succeeded"
+        return 0
+    fi
     sendmail="$(command -v sendmail 2>/dev/null || echo /usr/sbin/sendmail)"
-    [[ -x "$sendmail" ]] || return 0
+    if [[ ! -x "$sendmail" ]]; then
+        tsl3_mail_result "unavailable" "sendmail-compatible command not found; email skipped"
+        return 0
+    fi
+    if ! check_binary timeout; then
+        tsl3_mail_result "unavailable" "'timeout' command not found; email skipped to avoid hanging the script"
+        return 0
+    fi
+    [[ "$timeout_s" =~ ^[0-9]+$ && "$timeout_s" -gt 0 ]] || timeout_s=10
+    transport="$(tsl3_mail_transport "$sendmail")"
+    echo_log_only "Email report: submitting through ${sendmail} (${transport}), timeout ${timeout_s}s"
+
     host="$(hostname -s 2>/dev/null | tr -cd 'A-Za-z0-9._-')"
     fqdn="$(hostname -f 2>/dev/null | tr -cd 'A-Za-z0-9._-')"
-    (
+    errfile="$(mktemp "${TSL3_TMP_DIR}/mail_err.XXXXXX" 2>/dev/null)" || errfile=""
+
+    # The exit status of sendmail is read from PIPESTATUS; errexit is paused so a failure cannot end the trap.
+    if [[ $- == *e* ]]; then had_e=true; set +e; fi
+    {
         printf 'From: TSL3 scripts <root@%s>\nTo: %s\nSubject: [TSL3 script] %s %s on %s (exit %s)\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\n' \
             "${fqdn:-localhost}" "$TSL3_MAIL_TO" "$SCRIPT_NAME" "$status" "${host:-unknown}" "$code"
         printf 'Script:    %s\nStatus:    %s\nExit code: %s\nServer:    %s (%s)\nUser:      %s (PID %s)\nDuration:  %ss\nStarted in: %s\nCommand:   %s %s\nFinished:  %s\nLog file:  %s\nRun ID:    %s\n' \
@@ -244,8 +309,21 @@ report_mail() {
             printf '\n--- last %s lines of the log ---\n' "$TSL3_MAIL_LOG_LINES"
             tail -n "$TSL3_MAIL_LOG_LINES" "$LOG_FILE" | tr -d '\033' | sed 's/\[[0-9;]*m//g'
         fi
-    ) | timeout 15 "$sendmail" -t -oi >/dev/null 2>&1 &
-    disown 2>/dev/null || true
+    } | timeout "$timeout_s" "$sendmail" -t -oi >/dev/null 2>"${errfile:-/dev/null}"
+    rc="${PIPESTATUS[1]}"
+    if [[ "$had_e" == "true" ]]; then set -e; fi
+
+    [[ -n "$errfile" && -s "$errfile" ]] && err="$(head -c 400 "$errfile" 2>/dev/null)"
+    [[ -n "$errfile" ]] && rm -f "$errfile"
+
+    if [[ "$rc" == "0" ]]; then
+        tsl3_mail_result "accepted" "accepted by local ${transport} transport (final inbox delivery is not confirmed)"
+    elif [[ "$rc" == "124" ]]; then
+        tsl3_mail_result "timeout" "${transport} did not finish within ${timeout_s}s; message may or may not have been queued"
+    else
+        tsl3_mail_result "failed" "${transport} submission failed (exit ${rc})${err:+: ${err}}"
+    fi
+    return 0
 }
 
 # Function    : report_run
@@ -270,12 +348,16 @@ report_run() {
     tsl3_safe_args
     args="$TSL3_SAFE_ARGS"
 
+    # Email first (short, bounded), so its outcome can travel in the panel report. Neither step blocks the other.
+    report_mail "$code" "$status" "$duration" "$ip" "$args" || true
+
     if [[ -n "$TSL3_REPORT_URL" ]] && check_binary curl; then
-        printf -v payload '{"script":"%s","status":"%s","exit_code":%d,"host":"%s","duration":%d,"run_id":"%s","ip":"%s","user":"%s","pid":%d,"os":"%s","control_panel":"%s","log_file":"%s","workdir":"%s","script_path":"%s","command":"%s","inputs":%s}' \
+        printf -v payload '{"script":"%s","status":"%s","exit_code":%d,"host":"%s","duration":%d,"run_id":"%s","ip":"%s","user":"%s","pid":%d,"os":"%s","control_panel":"%s","log_file":"%s","workdir":"%s","script_path":"%s","command":"%s","mail_status":"%s","mail_detail":"%s","inputs":%s}' \
             "$key" "$status" "$code" "${host:-unknown}" "$duration" "$(tsl3_json_escape "$TSL3_RUN_ID")" \
             "$(tsl3_json_escape "$ip")" "$(tsl3_json_escape "$CURRENT_USER")" "$PROCESS_PID" \
             "$(tsl3_json_escape "$(get_os_distro 2>/dev/null)")" "$(tsl3_json_escape "$(get_control_panel 2>/dev/null)")" "$(tsl3_json_escape "$LOG_FILE")" \
-            "$(tsl3_json_escape "$TSL3_WORKDIR")" "$(tsl3_json_escape "$TSL3_SCRIPT_PATH")" "$(tsl3_json_escape "${TSL3_COMMAND_PREFIX}${args:+ $args}")" "$TSL3_INPUTS_JSON"
+            "$(tsl3_json_escape "$TSL3_WORKDIR")" "$(tsl3_json_escape "$TSL3_SCRIPT_PATH")" "$(tsl3_json_escape "${TSL3_COMMAND_PREFIX}${args:+ $args}")" \
+            "$(tsl3_json_escape "$TSL3_MAIL_STATUS")" "$(tsl3_json_escape "$TSL3_MAIL_DETAIL")" "$TSL3_INPUTS_JSON"
         # The body goes through stdin so nothing of it appears in the process list.
         if printf '%s' "$payload" | curl -fsS --connect-timeout 2 --max-time 4 -X POST -H 'Content-Type: application/json' \
             ${TSL3_REPORT_TOKEN:+-H "X-Run-Token: $TSL3_REPORT_TOKEN"} --data-binary @- "$TSL3_REPORT_URL" >/dev/null 2>&1; then
@@ -289,8 +371,9 @@ report_run() {
         else
             echo_log_only "Run report was not delivered to the panel (unreachable or rejected)."
         fi
+    else
+        echo_log_only "Run report was not sent to the panel (TSL3_REPORT_URL empty or curl missing)."
     fi
-    report_mail "$code" "$status" "$duration" "$ip" "$args"
     return 0
 }
 
