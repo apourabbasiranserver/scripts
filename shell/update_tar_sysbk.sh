@@ -13,8 +13,8 @@ log_start
 # Description : Updates GNU tar to 1.35 or newer (package manager first, verified source build as fallback),
 #               refreshes DirectAdmin sysbk.custom_paths without /var/lib/mysql, and runs sysbk.sh -q.
 # Team        : Tech Support L3
-# Author      : Ar.hosseini
-# Version     : 1.1.0
+# Author      : Amir
+# Version     : 1.2.0
 # Usage       : update_tar_sysbk.sh [-h] [-V] [-n] [-y] [--skip-tar] [--skip-directadmin]
 # Options     : -h, --help              Show this help and exit
 #               -V, --version           Show the script version and exit
@@ -28,7 +28,7 @@ log_start
 # ==========================================================
 
 # -------------- CONSTANTS --------------
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 TAR_TARGET_VERSION="1.35"
 # SHA-256 published for the official GNU tar 1.35 xz source archive.
 TAR_SHA256="4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16"
@@ -483,8 +483,47 @@ write_custom_paths() {
     return 0
 }
 
+# Function    : clear_sysbk_backup_root
+# Description : Removes the entire configured DirectAdmin system-backup root after explicit approval.
+# Arguments   : none
+# Returns     : 0 on success or dry-run; 1 when path safety checks or removal fail
+clear_sysbk_backup_root() {
+    local target="$DA_SYSBK_BACKUP_ROOT"
+
+    # Fail closed unless the path is the exact expected absolute path.
+    if [[ "$target" != "/usr/SysBack/R_backup" || "$target" != /* || "$target" == "/" ]]; then
+        echo_error "Unsafe backup-root path configured; refusing to remove: ${target}."
+        return 1
+    fi
+    if [[ -L "$target" ]]; then
+        echo_error "Backup root is a symbolic link; refusing to remove it: ${target}."
+        return 1
+    fi
+    if [[ -e "$target" && ! -d "$target" ]]; then
+        echo_error "Backup root exists but is not a directory; refusing to remove it: ${target}."
+        return 1
+    fi
+
+    if [[ "$TSL3_DRY_RUN" == "true" ]]; then
+        echo_notice "[DRY-RUN] Would recursively delete the entire backup root and all dated backups: ${target}."
+        return 0
+    fi
+
+    if [[ -d "$target" ]]; then
+        echo_warning "Deleting the entire DirectAdmin backup root, including ALL historical backups: ${target}."
+        rm -rf --one-file-system -- "$target" || {
+            echo_error "Failed to remove the complete backup root: ${target}."
+            return 1
+        }
+        echo_success "Entire backup root removed: ${target}."
+    else
+        echo_info "Backup root does not exist; nothing to delete: ${target}."
+    fi
+    return 0
+}
+
 # Function    : configure_directadmin
-# Description : Replaces sysbk.custom_paths with the requested list and runs the DirectAdmin system backup script.
+# Description : Replaces sysbk.custom_paths, clears the configured DirectAdmin backup root, and runs the system backup script.
 # Arguments   : none
 # Returns     : 0 on success or when DirectAdmin is not installed; 1 on failure
 configure_directadmin() {
@@ -515,33 +554,8 @@ configure_directadmin() {
         hash -r 2>/dev/null || true
     fi
 
-    # A previous backup for today's date makes sysbk.sh abort. Remove only that
-    # dated directory, never the complete backup root or historical backups.
-    if [[ "$TSL3_DRY_RUN" == "true" ]]; then
-        echo_info "[DRY-RUN] Would run ${DA_SYSBK} -q; if it reports today's backup already exists under ${DA_SYSBK_BACKUP_ROOT}, only that dated directory would be removed before one retry."
-        run_or_dry "$DA_SYSBK" -q
-        return $?
-    fi
-
     run_or_dry "$DA_SYSBK" -q
     rc=$?
-    if [[ "$rc" -ne 0 ]] && [[ -r "$DA_SYSBK_STATUS_LOG" ]]; then
-        local duplicate_line="" duplicate_date="" reported_dir="" duplicate_dir=""
-        duplicate_line="$(sed -nE 's/.*backup already performed for ([0-9]{1,2}-[0-9]{1,2}-[0-9]{2}) \(([^)]*)\), aborting.*/\1 \2/p' "$DA_SYSBK_STATUS_LOG" | head -n 1)"
-        read -r duplicate_date reported_dir <<< "$duplicate_line"
-        if [[ "$duplicate_date" =~ ^[0-9]{1,2}-[0-9]{1,2}-[0-9]{2}$ ]]; then
-            duplicate_dir="${DA_SYSBK_BACKUP_ROOT}/${duplicate_date}"
-            if [[ "$reported_dir" == "$duplicate_dir" && -d "$DA_SYSBK_BACKUP_ROOT" && ! -L "$DA_SYSBK_BACKUP_ROOT" && -d "$duplicate_dir" && ! -L "$duplicate_dir" ]]; then
-                echo_warning "DirectAdmin reports an existing backup for ${duplicate_date}; removing only ${duplicate_dir} and retrying."
-                rm -rf --one-file-system -- "$duplicate_dir" || { echo_error "Could not remove the dated backup directory: ${duplicate_dir}."; return 1; }
-                run_or_dry "$DA_SYSBK" -q
-                rc=$?
-            else
-                echo_error "Duplicate-backup path failed safety checks; refusing to remove anything: ${duplicate_dir}."
-                return 1
-            fi
-        fi
-    fi
     if [[ "$rc" -ne 0 ]]; then
         echo_error "${DA_SYSBK} -q failed with exit code ${rc}; inspect ${DA_SYSBK_STATUS_LOG}."
         return 1
@@ -582,6 +596,7 @@ confirm_changes() {
     fi
     echo_warning "This will update GNU tar and replace the DirectAdmin custom backup path list."
     echo_warning "The current sysbk.custom_paths file will be backed up before replacement."
+    echo_warning "DESTRUCTIVE: the entire ${DA_SYSBK_BACKUP_ROOT} directory, including ALL historical backups, will be deleted."
     read -r -p "Continue? [y/N]: " answer
     [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
@@ -616,6 +631,10 @@ main() {
         echo_notice "DRY-RUN mode enabled; no changes will be made."
     else
         confirm_changes || { echo_error "Operation cancelled or confirmation missing."; return "$TSL3_EXIT_USAGE"; }
+    fi
+
+    if [[ "$SKIP_DA" != "true" ]] && is_directadmin; then
+        clear_sysbk_backup_root || return 1
     fi
 
     [[ "$SKIP_TAR" == "true" ]] || update_tar || rc=1
