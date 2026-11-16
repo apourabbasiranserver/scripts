@@ -37,6 +37,7 @@ Frequently used scripts. Every command below runs the script directly from the r
 | [rclocal-aapanel-Hetzner.sh](shell/rclocal-aapanel-Hetzner.sh) | First-boot script for Hetzner servers with aaPanel. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/rclocal-aapanel-Hetzner.sh)` |
 | [suspend_list.sh](shell/suspend_list.sh) | Lists all DirectAdmin users with type, plan, disk usage, plan quota/bandwidth and creation date. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/suspend_list.sh)` |
 | [update_kernel_check.sh](shell/update_kernel_check.sh) | Updates all packages (dnf or apt), reports update errors, lists installed kernels, the running kernel and the default kernel after reboot, checks /boot free space and the health of the latest installed kernel, then advises on a reboot. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/update_kernel_check.sh)` |
+| [update_tar_sysbk.sh](shell/update_tar_sysbk.sh) | Makes sure GNU tar is at least 1.35 (package manager first, then a verified source build into /usr/local), then writes the standard DirectAdmin system backup path list to sysbk.custom_paths (without /var/lib/mysql) and runs sysbk.sh. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/update_tar_sysbk.sh)` |
 
 ### shell/backup
 
