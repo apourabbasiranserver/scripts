@@ -14,7 +14,7 @@ log_start
 #               refreshes DirectAdmin sysbk.custom_paths without /var/lib/mysql, and runs sysbk.sh -q.
 # Team        : Tech Support L3
 # Author      : Amir
-# Version     : 1.0.0
+# Version     : 1.1.0
 # Usage       : update_tar_sysbk.sh [-h] [-V] [-n] [-y] [--skip-tar] [--skip-directadmin]
 # Options     : -h, --help              Show this help and exit
 #               -V, --version           Show the script version and exit
@@ -28,7 +28,7 @@ log_start
 # ==========================================================
 
 # -------------- CONSTANTS --------------
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 TAR_TARGET_VERSION="1.35"
 # SHA-256 published for the official GNU tar 1.35 xz source archive.
 TAR_SHA256="4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16"
@@ -43,6 +43,8 @@ TAR_MIN_FREE_KB=204800
 DA_ADMIN_DIR="/usr/local/directadmin/data/admin"
 DA_CUSTOM_PATHS="${DA_ADMIN_DIR}/sysbk.custom_paths"
 DA_SYSBK="/usr/local/directadmin/shared/sysbk.sh"
+DA_SYSBK_STATUS_LOG="/var/log/directadmin/sysbk.status.log"
+DA_SYSBK_BACKUP_ROOT="/usr/SysBack/R_backup"
 DA_PATHS=(
     "/etc/my.cnf"
     "/etc/bind/named.conf"
@@ -510,14 +512,41 @@ configure_directadmin() {
     if [[ -x "${TAR_PREFIX}/bin/tar" ]] && version_ge "$(tar_version_of "${TAR_PREFIX}/bin/tar" 2>/dev/null || printf '0.0')" "$TAR_TARGET_VERSION"; then
         PATH="${TAR_PREFIX}/bin:${PATH}"
         export PATH
+        hash -r 2>/dev/null || true
     fi
+
+    # A previous backup for today's date makes sysbk.sh abort. Remove only that
+    # dated directory, never the complete backup root or historical backups.
+    if [[ "$TSL3_DRY_RUN" == "true" ]]; then
+        echo_info "[DRY-RUN] Would run ${DA_SYSBK} -q; if it reports today's backup already exists under ${DA_SYSBK_BACKUP_ROOT}, only that dated directory would be removed before one retry."
+        run_or_dry "$DA_SYSBK" -q
+        return $?
+    fi
+
     run_or_dry "$DA_SYSBK" -q
     rc=$?
+    if [[ "$rc" -ne 0 ]] && [[ -r "$DA_SYSBK_STATUS_LOG" ]]; then
+        local duplicate_line="" duplicate_date="" reported_dir="" duplicate_dir=""
+        duplicate_line="$(sed -nE 's/.*backup already performed for ([0-9]{1,2}-[0-9]{1,2}-[0-9]{2}) \(([^)]*)\), aborting.*/\1 \2/p' "$DA_SYSBK_STATUS_LOG" | head -n 1)"
+        read -r duplicate_date reported_dir <<< "$duplicate_line"
+        if [[ "$duplicate_date" =~ ^[0-9]{1,2}-[0-9]{1,2}-[0-9]{2}$ ]]; then
+            duplicate_dir="${DA_SYSBK_BACKUP_ROOT}/${duplicate_date}"
+            if [[ "$reported_dir" == "$duplicate_dir" && -d "$DA_SYSBK_BACKUP_ROOT" && ! -L "$DA_SYSBK_BACKUP_ROOT" && -d "$duplicate_dir" && ! -L "$duplicate_dir" ]]; then
+                echo_warning "DirectAdmin reports an existing backup for ${duplicate_date}; removing only ${duplicate_dir} and retrying."
+                rm -rf --one-file-system -- "$duplicate_dir" || { echo_error "Could not remove the dated backup directory: ${duplicate_dir}."; return 1; }
+                run_or_dry "$DA_SYSBK" -q
+                rc=$?
+            else
+                echo_error "Duplicate-backup path failed safety checks; refusing to remove anything: ${duplicate_dir}."
+                return 1
+            fi
+        fi
+    fi
     if [[ "$rc" -ne 0 ]]; then
-        echo_error "${DA_SYSBK} -q failed with exit code ${rc}."
+        echo_error "${DA_SYSBK} -q failed with exit code ${rc}; inspect ${DA_SYSBK_STATUS_LOG}."
         return 1
     fi
-    [[ "$TSL3_DRY_RUN" == "true" ]] || echo_success "DirectAdmin sysbk.sh completed successfully."
+    echo_success "DirectAdmin sysbk.sh completed successfully."
     return 0
 }
 
@@ -528,7 +557,7 @@ configure_directadmin() {
 check_dependencies() {
     local tool missing=0 tools=(curl sha256sum sort awk df cmp mktemp grep cp mv head tail nproc nice env tar date)
     if [[ "$SKIP_DA" != "true" ]] && is_directadmin; then
-        tools+=(lsattr chattr chown chmod)
+        tools+=(lsattr chattr chown chmod rm)
     fi
     for tool in "${tools[@]}"; do
         if ! check_binary "$tool"; then
