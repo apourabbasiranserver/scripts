@@ -13,7 +13,7 @@ log_start
 # Description : Updates GNU tar to 1.35 or newer (package manager first, verified source build as fallback),
 #               refreshes DirectAdmin sysbk.custom_paths without /var/lib/mysql, and runs sysbk.sh -q.
 # Team        : Tech Support L3
-# Author      : Amir
+# Author      : Ar.hosseini
 # Version     : 1.1.0
 # Usage       : update_tar_sysbk.sh [-h] [-V] [-n] [-y] [--skip-tar] [--skip-directadmin]
 # Options     : -h, --help              Show this help and exit
