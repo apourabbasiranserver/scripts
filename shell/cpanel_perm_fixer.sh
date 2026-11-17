@@ -2,12 +2,11 @@
 # ==========================================================
 # Script      : cpanel_perm_fixer.sh
 # Description : Fixes ownership and permissions of cPanel account web
-#               content (public_html and document roots outside it) to
-#               match the suPHP / FastCGI / LSAPI scheme.
+#               content (public_html and document roots outside it) 
 # Team        : Tech Support L3
 # Author      : sh.rahimpour
 # Version     : 2.0.0
-# Usage       : cpanel_perm_fixer.sh [options] (-a <account> | --all)
+# Usage       : fixpecpanel_perm_fixerrms.sh [options] (-a <account> | --all)
 # Options     :
 #   -a, --account <name>   Fix a single cPanel account
 #       --all, -all        Fix all cPanel accounts (asks for confirmation)
@@ -24,6 +23,7 @@
 # ==========================================================
 
 # Set this to the script filename without the .sh suffix.
+# shellcheck disable=SC2034  # consumed by the loader
 TSL3_SCRIPT_NAME="cpanel_perm_fixer"
 TSL3_LOADER_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh"
 TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL") \
@@ -468,6 +468,11 @@ main() {
     parse_args "$@"
     validate_args
     validate_environment
+
+    # runuser keeps the caller cwd (often /root), which account users cannot
+    # enter, so find would fail to chdir. Work from a neutral directory.
+    cd / || exit "$TSL3_EXIT_ERROR"
+
     acquire_lock
 
     echo_info "fixperms ${SCRIPT_VERSION} started (web group: ${WEB_GROUP}, dry-run: ${TSL3_DRY_RUN:-false})"
