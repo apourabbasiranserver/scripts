@@ -77,12 +77,12 @@ COUNT_SKIPPED=0
 # Returns     : 0
 show_help() {
     cat <<EOF
-fixperms ${SCRIPT_VERSION} - Tech Support L3
+cpanel_perm_fixer ${SCRIPT_VERSION} - Tech Support L3
 
 Fixes ownership and permissions of cPanel account web content to match
 the suPHP / FastCGI / LSAPI scheme.
 
-Usage: fixperms.sh [options] (-a <account> | --all)
+Usage: cpanel_perm_fixer.sh [options] (-a <account> | --all)
 
 Options:
   -a, --account <name>   Fix a single cPanel account
@@ -117,7 +117,7 @@ parse_args() {
                 exit "$TSL3_EXIT_OK"
                 ;;
             -V|--version)
-                echo "fixperms ${SCRIPT_VERSION}"
+                echo "cpanel_perm_fixer ${SCRIPT_VERSION}"
                 exit "$TSL3_EXIT_OK"
                 ;;
             -a|--account)
@@ -213,18 +213,18 @@ validate_environment() {
 }
 
 # Function    : acquire_lock
-# Description : Prevents two fixperms runs from working at the same time
+# Description : Prevents two cpanel_perm_fixer runs from working at the same time
 # Arguments   : none
 # Returns     : 0, or exits with TSL3_EXIT_ERROR
 acquire_lock() {
-    local lock_file="${TSL3_TMP_DIR}/fixperms.lock"
+    local lock_file="${TSL3_TMP_DIR}/cpanel_perm_fixer.lock"
 
     if ! exec 9> "$lock_file"; then
         echo_error "Cannot open lock file: ${lock_file}"
         exit "$TSL3_EXIT_ERROR"
     fi
     if ! flock -n 9; then
-        echo_error "Another fixperms run is already active"
+        echo_error "Another cpanel_perm_fixer run is already active"
         exit "$TSL3_EXIT_ERROR"
     fi
 }
@@ -475,7 +475,7 @@ main() {
 
     acquire_lock
 
-    echo_info "fixperms ${SCRIPT_VERSION} started (web group: ${WEB_GROUP}, dry-run: ${TSL3_DRY_RUN:-false})"
+    echo_info "cpanel_perm_fixer ${SCRIPT_VERSION} started (web group: ${WEB_GROUP}, dry-run: ${TSL3_DRY_RUN:-false})"
 
     if [[ "$RUN_ALL" == true ]]; then
         mapfile -t accounts < <(list_cpanel_accounts)
