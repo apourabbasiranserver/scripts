@@ -13,13 +13,8 @@ log_start
 # Description : Updates GNU tar to 1.35 or newer (package manager first, verified source build as fallback),
 #               refreshes DirectAdmin sysbk.custom_paths without /var/lib/mysql, and runs sysbk.sh -q.
 # Team        : Tech Support L3
-<<<<<<< HEAD
 # Author      : Ar.hosseini
 # Version     : 1.0.0
-=======
-# Author      : Amir
-# Version     : 1.2.0
->>>>>>> 3e7ec33d150fe2bc9846bedc2fa59adc6e06e0a4
 # Usage       : update_tar_sysbk.sh [-h] [-V] [-n] [-y] [--skip-tar] [--skip-directadmin]
 # Options     : -h, --help              Show this help and exit
 #               -V, --version           Show the script version and exit
@@ -33,11 +28,7 @@ log_start
 # ==========================================================
 
 # -------------- CONSTANTS --------------
-<<<<<<< HEAD
 SCRIPT_VERSION="1.0.0"
-=======
-SCRIPT_VERSION="1.2.0"
->>>>>>> 3e7ec33d150fe2bc9846bedc2fa59adc6e06e0a4
 TAR_TARGET_VERSION="1.35"
 # SHA-256 published for the official GNU tar 1.35 xz source archive.
 TAR_SHA256="4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16"
@@ -52,11 +43,6 @@ TAR_MIN_FREE_KB=204800
 DA_ADMIN_DIR="/usr/local/directadmin/data/admin"
 DA_CUSTOM_PATHS="${DA_ADMIN_DIR}/sysbk.custom_paths"
 DA_SYSBK="/usr/local/directadmin/shared/sysbk.sh"
-<<<<<<< HEAD
-=======
-DA_SYSBK_STATUS_LOG="/var/log/directadmin/sysbk.status.log"
-DA_SYSBK_BACKUP_ROOT="/usr/SysBack/R_backup"
->>>>>>> 3e7ec33d150fe2bc9846bedc2fa59adc6e06e0a4
 DA_PATHS=(
     "/etc/my.cnf"
     "/etc/bind/named.conf"
@@ -495,52 +481,8 @@ write_custom_paths() {
     return 0
 }
 
-<<<<<<< HEAD
 # Function    : configure_directadmin
 # Description : Replaces sysbk.custom_paths with the requested list and runs the DirectAdmin system backup script.
-=======
-# Function    : clear_sysbk_backup_root
-# Description : Removes the entire configured DirectAdmin system-backup root after explicit approval.
-# Arguments   : none
-# Returns     : 0 on success or dry-run; 1 when path safety checks or removal fail
-clear_sysbk_backup_root() {
-    local target="$DA_SYSBK_BACKUP_ROOT"
-
-    # Fail closed unless the path is the exact expected absolute path.
-    if [[ "$target" != "/usr/SysBack/R_backup" || "$target" != /* || "$target" == "/" ]]; then
-        echo_error "Unsafe backup-root path configured; refusing to remove: ${target}."
-        return 1
-    fi
-    if [[ -L "$target" ]]; then
-        echo_error "Backup root is a symbolic link; refusing to remove it: ${target}."
-        return 1
-    fi
-    if [[ -e "$target" && ! -d "$target" ]]; then
-        echo_error "Backup root exists but is not a directory; refusing to remove it: ${target}."
-        return 1
-    fi
-
-    if [[ "$TSL3_DRY_RUN" == "true" ]]; then
-        echo_notice "[DRY-RUN] Would recursively delete the entire backup root and all dated backups: ${target}."
-        return 0
-    fi
-
-    if [[ -d "$target" ]]; then
-        echo_warning "Deleting the entire DirectAdmin backup root, including ALL historical backups: ${target}."
-        rm -rf --one-file-system -- "$target" || {
-            echo_error "Failed to remove the complete backup root: ${target}."
-            return 1
-        }
-        echo_success "Entire backup root removed: ${target}."
-    else
-        echo_info "Backup root does not exist; nothing to delete: ${target}."
-    fi
-    return 0
-}
-
-# Function    : configure_directadmin
-# Description : Replaces sysbk.custom_paths, clears the configured DirectAdmin backup root, and runs the system backup script.
->>>>>>> 3e7ec33d150fe2bc9846bedc2fa59adc6e06e0a4
 # Arguments   : none
 # Returns     : 0 on success or when DirectAdmin is not installed; 1 on failure
 configure_directadmin() {
@@ -568,7 +510,6 @@ configure_directadmin() {
     if [[ -x "${TAR_PREFIX}/bin/tar" ]] && version_ge "$(tar_version_of "${TAR_PREFIX}/bin/tar" 2>/dev/null || printf '0.0')" "$TAR_TARGET_VERSION"; then
         PATH="${TAR_PREFIX}/bin:${PATH}"
         export PATH
-<<<<<<< HEAD
     fi
     run_or_dry "$DA_SYSBK" -q
     rc=$?
@@ -577,18 +518,6 @@ configure_directadmin() {
         return 1
     fi
     [[ "$TSL3_DRY_RUN" == "true" ]] || echo_success "DirectAdmin sysbk.sh completed successfully."
-=======
-        hash -r 2>/dev/null || true
-    fi
-
-    run_or_dry "$DA_SYSBK" -q
-    rc=$?
-    if [[ "$rc" -ne 0 ]]; then
-        echo_error "${DA_SYSBK} -q failed with exit code ${rc}; inspect ${DA_SYSBK_STATUS_LOG}."
-        return 1
-    fi
-    echo_success "DirectAdmin sysbk.sh completed successfully."
->>>>>>> 3e7ec33d150fe2bc9846bedc2fa59adc6e06e0a4
     return 0
 }
 
@@ -599,11 +528,7 @@ configure_directadmin() {
 check_dependencies() {
     local tool missing=0 tools=(curl sha256sum sort awk df cmp mktemp grep cp mv head tail nproc nice env tar date)
     if [[ "$SKIP_DA" != "true" ]] && is_directadmin; then
-<<<<<<< HEAD
         tools+=(lsattr chattr chown chmod)
-=======
-        tools+=(lsattr chattr chown chmod rm)
->>>>>>> 3e7ec33d150fe2bc9846bedc2fa59adc6e06e0a4
     fi
     for tool in "${tools[@]}"; do
         if ! check_binary "$tool"; then
@@ -628,10 +553,6 @@ confirm_changes() {
     fi
     echo_warning "This will update GNU tar and replace the DirectAdmin custom backup path list."
     echo_warning "The current sysbk.custom_paths file will be backed up before replacement."
-<<<<<<< HEAD
-=======
-    echo_warning "DESTRUCTIVE: the entire ${DA_SYSBK_BACKUP_ROOT} directory, including ALL historical backups, will be deleted."
->>>>>>> 3e7ec33d150fe2bc9846bedc2fa59adc6e06e0a4
     read -r -p "Continue? [y/N]: " answer
     [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
@@ -668,13 +589,6 @@ main() {
         confirm_changes || { echo_error "Operation cancelled or confirmation missing."; return "$TSL3_EXIT_USAGE"; }
     fi
 
-<<<<<<< HEAD
-=======
-    if [[ "$SKIP_DA" != "true" ]] && is_directadmin; then
-        clear_sysbk_backup_root || return 1
-    fi
-
->>>>>>> 3e7ec33d150fe2bc9846bedc2fa59adc6e06e0a4
     [[ "$SKIP_TAR" == "true" ]] || update_tar || rc=1
     [[ "$SKIP_DA" == "true" ]] || configure_directadmin || rc=1
     return "$rc"
