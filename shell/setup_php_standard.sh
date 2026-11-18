@@ -20,8 +20,9 @@
 #               -v, --verbose  Enable trace output
 #               -h, --help     Show this help
 #               -V, --version  Show the script version
-# Requires    : root (not for --check), CloudLinux PHP Selector (cagefsctl or
-#               selectorctl), curl, awk, diff, cmp, mktemp
+# Requires    : root (not for --check), CloudLinux PHP Selector (/etc/cl.selector,
+#               cagefsctl or selectorctl; any base distro, e.g. AlmaLinux),
+#               curl, awk, diff, cmp, mktemp
 # Exit codes  : 0 OK, 1 error or drift, 2 usage, 3 dependency, 4 permission
 # Files       : php_global_sonic.ini, php_global_wp.ini, php_global_linux.ini
 # ==========================================================
@@ -158,7 +159,7 @@ parse_args() {
 }
 
 # Function    : check_environment
-# Description : Verifies privileges, binaries and the CloudLinux PHP Selector files.
+# Description : Verifies privileges, binaries and the PHP Selector files.
 # Arguments   : none
 # Returns     : 0, exits with the proper code otherwise
 check_environment() {
@@ -168,8 +169,9 @@ check_environment() {
     done
     [[ "$OPT_CHECK" == "true" ]] || require_root || exit "$TSL3_EXIT_PERMISSION"
 
-    is_cloudlinux || die "$TSL3_EXIT_DEPENDENCY" "This script requires CloudLinux"
-    [[ -f "$GLOBAL_INI" ]] || die "$TSL3_EXIT_DEPENDENCY" "${GLOBAL_INI} not found, is PHP Selector installed?"
+    # No distro check on purpose: CloudLinux also runs on top of AlmaLinux (os-release says almalinux),
+    # so the presence of PHP Selector itself is the only reliable requirement.
+    [[ -f "$GLOBAL_INI" ]] || die "$TSL3_EXIT_DEPENDENCY" "${GLOBAL_INI} not found, is CloudLinux PHP Selector installed?"
     [[ -r "$GLOBAL_INI" ]] || die "$TSL3_EXIT_PERMISSION" "Cannot read ${GLOBAL_INI}"
     if [[ "$OPT_CHECK" != "true" && "$OPT_NO_APPLY" != "true" ]]; then
         check_binary cagefsctl || check_binary selectorctl \
