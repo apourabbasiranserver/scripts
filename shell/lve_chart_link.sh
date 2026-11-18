@@ -15,10 +15,12 @@ log_start
 # Description : Builds a CloudLinux LVE usage chart (SVG) for a user with
 #               lvechart and prints a one-time link to it. The link works
 #               once (the first GET request consumes it) and also expires
-#               after the TTL if nobody opens it.
+#               after the TTL if nobody opens it. A header with the host
+#               name, user, period and creation time is drawn on top of
+#               the chart so screenshots are self-explanatory.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.0.0
+# Version     : 1.1.0
 # Usage       : lve_chart_link.sh --user <name> --period <N[m|h|d]> [--ttl <minutes>]
 #               lve_chart_link.sh [-h|--help] [-V|--version]
 # Options     : --user NAME     System user to chart (required)
@@ -32,8 +34,10 @@ log_start
 # Files       : none
 # ==========================================================
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 
+HEADER_HEIGHT=56
+MIN_CHART_WIDTH=560
 WEB_ROOT="/var/www/html"
 CHART_DIR="${WEB_ROOT}/lvechart"
 DATA_DIR="${CHART_DIR}/data"
@@ -45,6 +49,7 @@ CHART_USER=""
 CHART_PERIOD=""
 LINK_TTL_MIN="$DEFAULT_TTL_MIN"
 TMP_SVG=""
+TMP_LABELED=""
 TMP_VIEWER=""
 TMP_DATA=""
 
@@ -144,8 +149,67 @@ validate_input() {
 # Returns     : 0
 cleanup_tmp() {
     [[ -n "$TMP_SVG" ]] && rm -f -- "$TMP_SVG"
+    [[ -n "$TMP_LABELED" ]] && rm -f -- "$TMP_LABELED"
     [[ -n "$TMP_VIEWER" ]] && rm -f -- "$TMP_VIEWER"
     [[ -n "$TMP_DATA" ]] && rm -f -- "$TMP_DATA"
+    return 0
+}
+
+# Function    : svg_attr
+# Description : Prints the value of a double-quoted attribute of the root <svg> tag.
+# Arguments   : $1 - root tag text, $2 - attribute name
+# Returns     : printed value (empty if the attribute is missing)
+svg_attr() {
+    # The leading whitespace in the pattern keeps "width" from matching "stroke-width".
+    printf '%s' "$1" | sed -nE 's/.*[[:space:]]'"$2"'="([^"]*)".*/\1/p'
+}
+
+# Function    : add_chart_header
+# Description : Wraps the lvechart SVG in a larger SVG that has a white background and a header with
+#               host, user, period and creation time. The original SVG is embedded untouched (as a
+#               nested <svg>), so only its width and height are read, never rewritten.
+# Arguments   : $1 - source SVG, $2 - destination SVG, $3 - host name
+# Returns     : 0 on success, 1 when the size of the source SVG cannot be determined
+add_chart_header() {
+    local src="$1" dest="$2" host="$3"
+    local content root_tag width height vb out_w out_h created
+
+    content=$(<"$src")
+    # Drop the XML declaration / DOCTYPE / comments before the root element: they are invalid inside a nested SVG.
+    content="<svg${content#*<svg}"
+    root_tag=$(printf '%s' "$content" | tr '\n\r\t' '   ' | grep -oE -m1 '<svg[^>]*>')
+
+    width=$(svg_attr "$root_tag" "width")
+    height=$(svg_attr "$root_tag" "height")
+    if [[ ! "$width" =~ ^[0-9]+(\.[0-9]+)?(px)?$ || ! "$height" =~ ^[0-9]+(\.[0-9]+)?(px)?$ ]]; then
+        # No usable width/height: try the viewBox ("min-x min-y width height").
+        vb=$(svg_attr "$root_tag" "viewBox")
+        read -r _ _ width height <<< "${vb//,/ }"
+    fi
+    width="${width%px}"
+    height="${height%px}"
+    if [[ ! "$width" =~ ^[0-9]+(\.[0-9]+)?$ || ! "$height" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+        echo_log_only "add_chart_header: root tag without usable size: ${root_tag:0:200}"
+        return 1
+    fi
+    width="${width%%.*}"
+    height="${height%%.*}"
+
+    out_w=$(( width > MIN_CHART_WIDTH ? width : MIN_CHART_WIDTH ))
+    out_h=$(( height + HEADER_HEIGHT ))
+    created=$(date '+%F %H:%M %Z')
+
+    # Host, user and period are regex-validated earlier, so they need no XML escaping.
+    {
+        printf '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="%s" height="%s" viewBox="0 0 %s %s">\n' \
+            "$out_w" "$out_h" "$out_w" "$out_h"
+        printf '<rect width="100%%" height="100%%" fill="#ffffff"/>\n'
+        printf '<text x="10" y="22" font-family="Arial, Helvetica, sans-serif" font-size="16" font-weight="bold" fill="#111111">Host: %s    User: %s    Period: %s</text>\n' \
+            "$host" "$CHART_USER" "$CHART_PERIOD"
+        printf '<text x="10" y="42" font-family="Arial, Helvetica, sans-serif" font-size="12" fill="#555555">Created: %s</text>\n' "$created"
+        printf '<line x1="0" y1="%s" x2="%s" y2="%s" stroke="#cccccc"/>\n' "$((HEADER_HEIGHT - 4))" "$out_w" "$((HEADER_HEIGHT - 4))"
+        printf '<g transform="translate(0,%s)">\n%s\n</g>\n</svg>\n' "$HEADER_HEIGHT" "$content"
+    } > "$dest"
     return 0
 }
 
@@ -244,7 +308,7 @@ remove_expired() {
 # Arguments   : None
 # Returns     : 0 on success, 1 on failure
 create_link() {
-    local fqdn token hash expires_at
+    local fqdn token hash expires_at final_svg
 
     fqdn=$(hostname -f 2>/dev/null | tr -cd 'A-Za-z0-9._-')
     [[ -n "$fqdn" ]] || fqdn=$(hostname | tr -cd 'A-Za-z0-9._-')
@@ -289,8 +353,16 @@ create_link() {
     hash=$(printf '%s' "$token" | sha256sum | cut -d' ' -f1)
     expires_at=$(( $(date +%s) + LINK_TTL_MIN * 60 ))
 
+    TMP_LABELED=$(mktemp "${TSL3_TMP_DIR}/${SCRIPT_NAME}.XXXXXX") || return 1
+    if add_chart_header "$TMP_SVG" "$TMP_LABELED" "$fqdn" && [[ -s "$TMP_LABELED" ]]; then
+        final_svg="$TMP_LABELED"
+    else
+        echo_warning "Could not read the chart size; the chart is published without the info header"
+        final_svg="$TMP_SVG"
+    fi
+
     TMP_DATA=$(mktemp "${TSL3_TMP_DIR}/${SCRIPT_NAME}.XXXXXX") || return 1
-    { printf 'EXPIRES %s\n' "$expires_at"; cat "$TMP_SVG"; } > "$TMP_DATA"
+    { printf 'EXPIRES %s\n' "$expires_at"; cat "$final_svg"; } > "$TMP_DATA"
     if ! install -m 0644 "$TMP_DATA" "${DATA_DIR}/${hash}.bin"; then
         echo_error "Cannot store the chart in ${DATA_DIR}"
         return 1
