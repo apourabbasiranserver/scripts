@@ -14,6 +14,7 @@ Frequently used scripts. Every command below runs the script directly from the r
 | [Win_exporter.ps1](powershells/Win_exporter.ps1) | Installs the TSL3 extra metrics for windows_exporter on a Windows server. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/Win_exporter.ps1)` |
 | [add_iranserver.ps1](powershells/add_iranserver.ps1) | Creates the local administrator account 'iranserver' with a random password and adds it to the Administrators group. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/add_iranserver.ps1)` |
 | [chage_pass.ps1](powershells/chage_pass.ps1) | Sets a new random password on the local Administrator account and prints it. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/chage_pass.ps1)` |
+| [disk_cleanup_audit.ps1](powershells/disk_cleanup_audit.ps1) | Audits disk usage on Windows shared-hosting servers running Plesk and IIS. | `iex (irm https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/disk_cleanup_audit.ps1)` |
 
 ## python
 
