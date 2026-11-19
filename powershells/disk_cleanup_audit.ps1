@@ -418,4 +418,4 @@ try {
     }
 }
 
-Returns $EXIT_CODE
+Return
