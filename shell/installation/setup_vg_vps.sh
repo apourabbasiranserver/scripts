@@ -45,6 +45,7 @@ DEFAULT_EXTENT_MB=128
 # GPT partition type GUID of "Linux RAID".
 RAID_PART_GUID="A19D880F-05FC-4D3B-A006-743F0F84911E"
 DEVICE_WAIT_TRIES=20
+MDSTAT_SECONDS=5
 
 ASSUME_YES="false"
 WIPE="false"
@@ -480,6 +481,38 @@ create_vg() {
     return 0
 }
 
+# Function    : show_mdstat
+# Description : Shows /proc/mdstat for MDSTAT_SECONDS seconds, refreshing it in place, then returns.
+#               Without a terminal it is printed once. The content is also written to the log.
+# Arguments   : None
+# Returns     : Always 0
+show_mdstat() {
+    local i content lines=0
+
+    if [[ ! -r /proc/mdstat ]]; then
+        echo_warning "/proc/mdstat is not readable"
+        return 0
+    fi
+    content=$(cat /proc/mdstat)
+    echo_log_only "mdstat: ${content}"
+    [[ "$SILENT_MODE" == "true" ]] && return 0
+
+    if [[ ! -t 1 ]]; then
+        printf '%s\n' "$content"
+        return 0
+    fi
+
+    for ((i = 0; i < MDSTAT_SECONDS; i++)); do
+        content=$(cat /proc/mdstat)
+        # Move the cursor back up over the previous frame and clear it, so the output is refreshed in place.
+        (( lines > 0 )) && printf '\e[%dA\e[J' "$lines"
+        printf '%s\n' "$content"
+        lines=$(printf '%s\n' "$content" | wc -l)
+        sleep 1
+    done
+    return 0
+}
+
 # Function    : main
 # Description : Validates input and environment, then builds RAID1 and the volume group.
 # Arguments   : $@ - Script arguments
@@ -522,6 +555,7 @@ main() {
     fi
     echo_notice "mdadm.conf was not updated; if needed run: mdadm --detail --scan >> /etc/mdadm.conf"
     echo_success "${VG_NAME} is ready on ${MD_DEVICE} (${DISK1} + ${DISK2})"
+    [[ "$TSL3_DRY_RUN" == "true" ]] || show_mdstat
     return "$TSL3_EXIT_OK"
 }
 
