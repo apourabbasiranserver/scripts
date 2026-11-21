@@ -240,10 +240,16 @@ confirm_run() {
     [[ "$ASSUME_YES" == "true" || "$TSL3_DRY_RUN" == "true" ]] && return 0
 
     echo_warning "The network of ${INTERFACE} will be moved to ${BRIDGE_NAME}. Run this from a console or be ready for a short drop."
-    if ! { read -r -p "Continue? [y/N] " answer; } 2>/dev/null </dev/tty; then
+    # The prompt is written to /dev/tty by hand: with stdin redirected, "read -p" would print it to
+    # stderr only when stdin is a terminal, and hiding stderr here would hide the prompt as well.
+    if ! { printf 'Continue? [y/N]: ' >/dev/tty; } 2>/dev/null; then
         echo_error "No terminal available for confirmation; use --yes to continue"
         return 1
     fi
+    # Drop anything typed or pasted earlier (e.g. the Enter that started the command).
+    read -r -t 0.1 -n 10000 -s </dev/tty 2>/dev/null || true
+    read -r answer </dev/tty 2>/dev/null || answer=""
+    echo_log_only "Confirmation answer: ${answer:-<empty>}"
     [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
 
