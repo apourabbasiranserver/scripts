@@ -61,6 +61,7 @@ Frequently used scripts. Every command below runs the script directly from the r
 
 | Script | Description | Run |
 |---|---|---|
+| [dedicate_first_init.sh](shell/installation/dedicate_first_init.sh) | Disables SELinux, installs essential server packages and runs the Python, SSH, CSF and Node Exporter installers. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/dedicate_first_init.sh)` |
 | [install_redis_cpanel.sh](shell/installation/install_redis_cpanel.sh) | Installs the Redis-compatible server (Valkey on AlmaLinux 10, Redis otherwise) and the phpredis extension for every installed CloudLinux alt-php version on a cPanel server. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/install_redis_cpanel.sh)` |
 | [install_solusvm.sh](shell/installation/install_solusvm.sh) | Downloads the official SolusVM (PHP 8) installer and runs it with the license key of the selected product line (isvps, isvps-ir, euvps or irvps). | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/install_solusvm.sh)` |
 | [setup_linux_packages.sh](shell/installation/setup_linux_packages.sh) | Creates a DirectAdmin reseller on a Linux (CloudLinux) shared hosting server with a generated password, then installs the user packages and CloudLinux LVE limits for that reseller from linux_packages.zip (files/ folder). | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/setup_linux_packages.sh)` |
