@@ -3,12 +3,14 @@
 # Script      : install_solusvm.sh
 # Description : Downloads the official SolusVM (PHP 8) installer and runs it
 #               with the license key of the selected product line
-#               (isvps, isvps-ir, euvps or irvps). The key is requested from the
+#               (isvps, isvps-ir, euvps or irvps), answering its menu with
+#               "2. KVM virtualization node", and prints the node's ID Key and
+#               ID Password from solusvm.conf at the end. The key is requested from the
 #               TSL3 panel API, which answers only servers in its allowed IP list;
 #               no token is needed and no key is stored in git.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 3.0.0
+# Version     : 3.1.0
 # Usage       : install_solusvm.sh -t|--type <isvps|isvps-ir|euvps|irvps> [-v] [--dry-run] [-y|--yes]
 #               install_solusvm.sh -h | --help | -V | --version
 # Options     : -h, --help        Show this help
@@ -22,7 +24,7 @@
 #               panel's allowed list, a mount that allows executing files in
 #               the TSL3 temp dir
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
-# Files       : none
+# Files       : reads /usr/local/solusvm/data/solusvm.conf (written by the installer)
 # ==========================================================
 
 # Set this to the script filename without the .sh suffix.
@@ -34,8 +36,12 @@ source /dev/stdin <<< "$TSL3_LOADER_SRC"
 log_start
 
 # -------------- CONSTANTS --------------
-SCRIPT_VERSION="3.0.0"
+SCRIPT_VERSION="3.1.0"
 INSTALLER_URL="https://files.soluslabs.com/solusvmphp8/install/installer"
+# The installer's menu: 1 = Management node, 2 = KVM virtualization node. These servers are always KVM nodes.
+NODE_CHOICE="2"
+NODE_NAME="KVM virtualization node"
+SOLUSVM_CONF="/usr/local/solusvm/data/solusvm.conf"
 LICENSE_API_URL="https://api.techsup.ir/api/scripts/license/solusvm"
 VALID_TYPES="isvps isvps-ir euvps irvps"
 
@@ -267,15 +273,16 @@ run_installer() {
 
     if [[ "$TSL3_DRY_RUN" == "true" ]]; then
         echo_notice "[DRY-RUN] request the key for [${VPS_TYPE}] from ${LICENSE_API_URL}"
-        echo_notice "[DRY-RUN] download ${INSTALLER_URL}, chmod +x, run: installer -license-key ****"
+        echo_notice "[DRY-RUN] download ${INSTALLER_URL}, chmod +x, run: installer -license-key **** (answer 2 = ${NODE_NAME}), then show the ID Key and ID Password from ${SOLUSVM_CONF}"
         return 0
     fi
 
     fetch_license || return 1
     download_installer || return 1
 
-    echo_info "Running the installer (this can take a while)"
-    "$INSTALLER_FILE" -license-key "$LICENSE_KEY"
+    echo_info "Running the installer as: ${NODE_NAME} (this can take a while)"
+    # The installer asks "1. Management node / 2. KVM virtualization node / 3. Quit"; the answer comes from stdin.
+    "$INSTALLER_FILE" -license-key "$LICENSE_KEY" <<< "$NODE_CHOICE"
     rc=$?
     if [[ $rc -ne 0 ]]; then
         if [[ $rc -eq 126 ]]; then
@@ -285,6 +292,33 @@ run_installer() {
         fi
         return 1
     fi
+    show_node_credentials
+    return 0
+}
+
+# Function    : show_node_credentials
+# Description : Prints the node's ID Key and ID Password from SOLUSVM_CONF (one line, "ID_KEY:ID_PASSWORD",
+#               written by the installer) at the end of the run, with or without -v. They go to the
+#               terminal and to the log file (by decision), and the log is sent to the panel.
+# Arguments   : none
+# Returns     : 0 (a missing or unreadable file only warns; the install itself already succeeded)
+show_node_credentials() {
+    local line id_key id_password
+
+    if [[ ! -r "$SOLUSVM_CONF" ]]; then
+        echo_warning "Cannot read ${SOLUSVM_CONF}; the ID Key and ID Password are not shown."
+        return 0
+    fi
+    line=$(head -n 1 -- "$SOLUSVM_CONF" | tr -d '\r\n')
+    if [[ "$line" != *:* ]]; then
+        echo_warning "${SOLUSVM_CONF} is not in the expected ID_KEY:ID_PASSWORD format; nothing is shown."
+        return 0
+    fi
+    id_key="${line%%:*}"
+    id_password="${line#*:}"
+    echo_success "SolusVM node credentials (${SOLUSVM_CONF}):"
+    echo_success "ID Key:      ${id_key}"
+    echo_success "ID Password: ${id_password}"
     return 0
 }
 
