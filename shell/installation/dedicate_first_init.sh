@@ -10,20 +10,21 @@ log_start
 # ==========================================================
 # Script      : dedicate_first_init.sh
 # Description : Disables SELinux, installs essential server packages and
-#               runs the Python, SSH, CSF and Node Exporter installers.
+#               sets the Asia/Tehran timezone with NTP sync, and runs the
+#               Python, SSH, CSF and Node Exporter installers.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.2.0
+# Version     : 1.3.0
 # Usage       : bash dedicate_first_init.sh [OPTIONS]
 # Options     : -h, --help       Show help
 #               -V, --version    Show script version
-# Requires    : Root, Bash, curl, dnf, tee, mktemp, head, systemctl, sshd
+# Requires    : Root, Bash, curl, dnf, tee, mktemp, head, systemctl, sshd, timedatectl
 # OS          : AlmaLinux
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
 # Files       : /etc/selinux/config (modified)
 # ==========================================================
 
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.3.0"
 
 PRIMARY_BASE="https://scripts.iranserver.com/Is_IO"
 SECONDARY_BASE="https://dl.iranserver.com/Is_IO"
@@ -39,7 +40,8 @@ show_help() {
     echo "  -h, --help       Show this help message"
     echo "  -V, --version    Show script version"
     echo
-    echo "Disables SELinux, installs essential packages and runs IO installers."
+    echo "Disables SELinux, installs essential packages, sets the Asia/Tehran"
+    echo "timezone with NTP sync and runs IO installers."
 }
 
 # Function    : download_installer
@@ -190,17 +192,55 @@ install_system_packages() {
         iftop vim-enhanced nload htop wget ncdu \
         ca-certificates iotop zip tar traceroute \
         bind-utils lsof tcpdump rsync chrony \
-        screen tmux aria2 mtr nano; then
+        screen tmux aria2 mtr nano nvme-cli; then
 
         echo_error "Essential package installation failed."
         return 1
     fi
 
-    if ! systemctl enable --now chronyd; then
-        echo_warning "Could not enable and start chronyd."
+    echo_success "Essential packages installed successfully."
+    return 0
+}
+
+# Function    : configure_time
+# Description : Sets the timezone to Asia/Tehran (+03:30) and enables
+#               time synchronization through chrony.
+# Arguments   : None
+# Returns     : 0 on success, 1 on failure
+configure_time() {
+    local timezone="Asia/Tehran"
+    local current_tz
+
+    log_separator
+    echo_info "Configuring timezone and time synchronization..."
+
+    if ! timedatectl set-timezone "$timezone"; then
+        echo_error "Failed to set timezone to ${timezone}."
+        return 1
     fi
 
-    echo_success "Essential packages installed successfully."
+    current_tz=$(timedatectl show --property=Timezone --value 2>/dev/null)
+    if [[ "$current_tz" != "$timezone" ]]; then
+        echo_error "Timezone verification failed (current: ${current_tz:-unknown})."
+        return 1
+    fi
+
+    if ! systemctl enable --now chronyd; then
+        echo_error "Failed to enable and start chronyd."
+        return 1
+    fi
+
+    if ! timedatectl set-ntp true; then
+        echo_error "Failed to enable NTP synchronization."
+        return 1
+    fi
+
+    if ! chronyc makestep >/dev/null 2>&1; then
+        echo_warning "Immediate time step failed; chrony will sync gradually."
+    fi
+
+    echo_success "Timezone is ${timezone} ($(date +%z)); NTP synchronization is enabled."
+    echo_info "Current time: $(date '+%Y-%m-%d %H:%M:%S %Z')"
     return 0
 }
 
@@ -273,7 +313,7 @@ main() {
         return "$TSL3_EXIT_PERMISSION"
     fi
 
-    local required_commands=(curl dnf bash tee mktemp head systemctl sshd)
+    local required_commands=(curl dnf bash tee mktemp head systemctl sshd timedatectl)
 
     for cmd in "${required_commands[@]}"; do
         if ! check_binary "$cmd"; then
@@ -302,6 +342,10 @@ main() {
     log_separator
     if ! install_system_packages; then
         return "$TSL3_EXIT_ERROR"
+    fi
+
+    if ! configure_time; then
+        failed=$((failed + 1))
     fi
 
     # Python Installer
