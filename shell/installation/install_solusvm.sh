@@ -10,7 +10,7 @@
 #               no token is needed and no key is stored in git.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 3.1.0
+# Version     : 3.1.1
 # Usage       : install_solusvm.sh -t|--type <isvps|isvps-ir|euvps|irvps> [-v] [--dry-run] [-y|--yes]
 #               install_solusvm.sh -h | --help | -V | --version
 # Options     : -h, --help        Show this help
@@ -36,7 +36,7 @@ source /dev/stdin <<< "$TSL3_LOADER_SRC"
 log_start
 
 # -------------- CONSTANTS --------------
-SCRIPT_VERSION="3.1.0"
+SCRIPT_VERSION="3.1.1"
 INSTALLER_URL="https://files.soluslabs.com/solusvmphp8/install/installer"
 # The installer's menu: 1 = Management node, 2 = KVM virtualization node. These servers are always KVM nodes.
 NODE_CHOICE="2"
@@ -228,7 +228,8 @@ confirm_run() {
     if [[ "$ASSUME_YES" == "true" || "$TSL3_DRY_RUN" == "true" ]]; then
         return 0
     fi
-    if ! { read -r -p "Install SolusVM (${VPS_TYPE}) on this server? [y/N] " answer </dev/tty; } 2>/dev/null; then
+    # The prompt is printed to the terminal by hand: `read -p` writes it to stderr, which is silenced here.
+    if ! { printf 'Install SolusVM (%s) on this server? [y/N] ' "$VPS_TYPE" >/dev/tty && read -r answer </dev/tty; } 2>/dev/null; then
         echo_error "No terminal available for confirmation; rerun with --yes."
         return 1
     fi
