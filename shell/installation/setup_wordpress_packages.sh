@@ -5,12 +5,14 @@
 #               hosting server with a generated password and the reseller
 #               package "islh", then installs the WordPress user packages
 #               under that reseller and their CloudLinux LVE limits in
-#               /etc/container/ve.cfg. All package values are read from the
+#               /etc/container/ve.cfg. It also sets the server default LVE
+#               limits ("lvectl set default"), runs "lvectl apply all" and
+#               "cagefsctl --update-etc". All values are read from the
 #               wp_* files of the files/ folder, so they can be edited
 #               without touching this script.
 # Team        : Tech Support L3
 # Author      : sh.rahimpour
-# Version     : 1.0.0
+# Version     : 1.1.0
 # Usage       : setup_wordpress_packages.sh [OPTIONS] <reseller>
 # Options     : <reseller>      Reseller username (lowercase letters and digits,
 #                               4-8 chars, must start with a letter)
@@ -23,7 +25,7 @@
 #               -y, --yes       Do not ask for confirmation
 #               -h, --help      Show this help
 #               -V, --version   Show the script version
-# Requires    : root, DirectAdmin (da binary), CloudLinux (lvectl),
+# Requires    : root, DirectAdmin (da binary), CloudLinux (lvectl, cagefsctl),
 #               curl, awk, sed, install, mktemp, getent, cmp
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
 # Files       : all in the files/wp_packages/ folder of the repository
@@ -31,6 +33,7 @@
 #               wp_reseller_islh.pkg     DirectAdmin reseller package "islh"
 #               wp_pkg_<name>.pkg        DirectAdmin user package, one per name
 #               wp_lve_packages.xml      LVE <package> blocks, reseller="@RESELLER@"
+#               wp_lve_default.conf      options of "lvectl set default" (server-wide)
 # ==========================================================
 
 # Set this to the script filename without the .sh suffix.
@@ -41,7 +44,7 @@ TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL
 source /dev/stdin <<< "$TSL3_LOADER_SRC"
 log_start
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 
 readonly DA_ROOT="/usr/local/directadmin"
 readonly DA_USERS_DIR="${DA_ROOT}/data/users"
@@ -58,6 +61,7 @@ readonly LIST_FILE_NAME="wp_packages.list"
 readonly RESELLER_PKG_FILE="wp_reseller_islh.pkg"
 readonly USER_PKG_PREFIX="wp_pkg_"
 readonly LVE_TEMPLATE="wp_lve_packages.xml"
+readonly LVE_DEFAULT_FILE="wp_lve_default.conf"
 readonly RESELLER_TOKEN="@RESELLER@"
 
 # A package name: letters, digits, underscore and dash.
@@ -66,6 +70,8 @@ readonly RE_PKG_NAME='^[A-Za-z0-9_-]{1,32}$'
 readonly RE_PKG_LINE='^[a-z_]+=[A-Za-z0-9_.-]*$'
 # One line of the LVE template: only the elements ve.cfg needs, nothing else.
 readonly RE_LVE_LINE='^[[:space:]]*(<package id="[A-Za-z0-9_-]+" reseller="@RESELLER@">|</package>|<(cpu|io|pmem|nproc|iops|mem|vmem|ncpu) limit="[0-9]+%?"/>|<other maxentryprocs="[0-9]+"/>)?[[:space:]]*$'
+# One option of "lvectl set default": a known name and a number with an optional unit.
+readonly RE_LVE_DEFAULT_OPT='^--(speed|ncpu|io|nproc|pmem|vmem|iops|maxEntryProcs)=[0-9]+[%KMGkmg]?$'
 
 RESELLER_NAME=""
 RESELLER_DOMAIN=""
@@ -74,6 +80,7 @@ ASSUME_YES="false"
 PACKAGES_ONLY="false"
 BUNDLE_DIR=""
 LVE_BLOCKS_FILE=""
+LVE_DEFAULT_OPTS=()
 PACKAGE_NAMES=()
 TMP_FILES=()
 TMP_DIRS=()
@@ -268,7 +275,7 @@ check_prerequisites() {
         exit "$TSL3_EXIT_DEPENDENCY"
     fi
 
-    for bin in da lvectl curl awk sed install mktemp getent cmp; do
+    for bin in da lvectl cagefsctl curl awk sed install mktemp getent cmp; do
         if ! check_binary "$bin"; then
             missing=1
         fi
@@ -445,6 +452,35 @@ validate_bundle_content() {
     fi
 }
 
+# Function    : read_lve_default_opts
+# Description : Reads wp_lve_default.conf into LVE_DEFAULT_OPTS (comments and blank lines
+#               skipped). Every option must match RE_LVE_DEFAULT_OPT, so nothing else can
+#               ever reach the lvectl command line.
+# Arguments   : none
+# Returns     : 0 on success, 1 on failure
+read_lve_default_opts() {
+    local line
+
+    LVE_DEFAULT_OPTS=()
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%%#*}"
+        # Trim surrounding whitespace.
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" ]] && continue
+        if ! check_regex "$line" "$RE_LVE_DEFAULT_OPT"; then
+            echo_error "Invalid option in ${LVE_DEFAULT_FILE}: ${line}"
+            return 1
+        fi
+        LVE_DEFAULT_OPTS+=("$line")
+    done < "${BUNDLE_DIR}/${LVE_DEFAULT_FILE}"
+
+    if ((${#LVE_DEFAULT_OPTS[@]} == 0)); then
+        echo_error "${LVE_DEFAULT_FILE} contains no options"
+        return 1
+    fi
+}
+
 # Function    : prepare_bundle
 # Description : Downloads the wp_* files from the files/ folder into a private temp
 #               directory, validates them and renders the LVE blocks.
@@ -468,11 +504,13 @@ prepare_bundle() {
         fetch_data_file "$RESELLER_PKG_FILE" || return 1
     fi
     fetch_data_file "$LVE_TEMPLATE" || return 1
+    fetch_data_file "$LVE_DEFAULT_FILE" || return 1
     for name in "${PACKAGE_NAMES[@]}"; do
         fetch_data_file "${USER_PKG_PREFIX}${name}.pkg" || return 1
     done
 
     validate_bundle_content || return 1
+    read_lve_default_opts || return 1
 
     LVE_BLOCKS_FILE=$(mktemp "${TSL3_TMP_DIR}/${SCRIPT_NAME}.XXXXXX") || return 1
     TMP_FILES+=("$LVE_BLOCKS_FILE")
@@ -511,6 +549,8 @@ confirm_action() {
     fi
     echo_info "User packages    : ${PACKAGE_NAMES[*]}"
     echo_info "LVE file         : ${VE_CFG} (backup is kept next to it)"
+    echo_warning "Server default LVE limits will be set (affects the whole server): lvectl set default ${LVE_DEFAULT_OPTS[*]}"
+    echo_info "Then            : lvectl apply all ; cagefsctl --update-etc"
 
     if [[ "$ASSUME_YES" == "true" || "$TSL3_DRY_RUN" == "true" ]]; then
         return 0
@@ -809,7 +849,8 @@ install_ve_cfg() {
 }
 
 # Function    : update_ve_cfg
-# Description : Replaces this reseller's package blocks in ve.cfg and applies the limits.
+# Description : Replaces this reseller's package blocks in ve.cfg (with a backup). The
+#               limits are applied later by apply_lve_limits.
 #               Blocks of other resellers and the <lve> sections are never touched.
 # Arguments   : none
 # Returns     : 0 on success, 1 on failure
@@ -851,23 +892,58 @@ update_ve_cfg() {
         echo_info "Unchanged: ${VE_CFG}"
     elif [[ "$TSL3_DRY_RUN" == "true" ]]; then
         echo_info "[DRY-RUN] Would update ${VE_CFG} with ${#PACKAGE_NAMES[@]} package blocks for ${RESELLER_NAME}"
-        echo_info "[DRY-RUN] Would run: lvectl apply all"
-        return 0
     else
         install_ve_cfg "$new_cfg" || return 1
     fi
+}
 
-    if [[ "$TSL3_DRY_RUN" == "true" ]]; then
-        echo_info "[DRY-RUN] Would run: lvectl apply all"
-        return 0
+# Function    : set_default_limits
+# Description : Sets the server default LVE limits with "lvectl set default" using the
+#               options of wp_lve_default.conf. The command sets absolute values, so a
+#               re-run writes the same values again. ve.cfg is always backed up first.
+# Arguments   : none
+# Returns     : 0 on success, 1 on failure
+set_default_limits() {
+    local backup
+
+    echo_info "Setting default LVE limits: ${LVE_DEFAULT_OPTS[*]}"
+    if [[ "$TSL3_DRY_RUN" != "true" ]]; then
+        # update_ve_cfg keeps its own backup only when it changed the file, so a run that
+        # only changes the defaults still needs one here.
+        backup="${VE_CFG}.tsl3.bak.defaults.$(date +%s)"
+        if ! cp -p -- "$VE_CFG" "$backup"; then
+            echo_error "Could not back up ${VE_CFG}"
+            return 1
+        fi
+        echo_info "Backup: ${backup}"
     fi
 
+    if ! run_or_dry lvectl set default "${LVE_DEFAULT_OPTS[@]}"; then
+        echo_error "'lvectl set default' failed"
+        return 1
+    fi
+    echo_success "Default LVE limits set"
+}
+
+# Function    : apply_lve_limits
+# Description : Applies all LVE limits and refreshes /etc inside CageFS:
+#               "lvectl apply all" then "cagefsctl --update-etc".
+# Arguments   : none
+# Returns     : 0 on success, 1 on failure
+apply_lve_limits() {
     echo_info "Applying LVE limits"
     if ! run_or_dry lvectl apply all; then
         echo_error "'lvectl apply all' failed"
         return 1
     fi
-    echo_success "LVE limits applied for ${RESELLER_NAME} packages"
+    echo_success "LVE limits applied"
+
+    echo_info "Updating /etc inside CageFS"
+    if ! run_or_dry cagefsctl --update-etc; then
+        echo_error "'cagefsctl --update-etc' failed"
+        return 1
+    fi
+    echo_success "CageFS /etc updated"
 }
 
 # Function    : main
@@ -899,9 +975,10 @@ main() {
     fi
 
     if [[ "$PACKAGES_ONLY" == "true" ]]; then
-        write_packages && update_ve_cfg || rc=$TSL3_EXIT_ERROR
+        write_packages && update_ve_cfg && set_default_limits && apply_lve_limits || rc=$TSL3_EXIT_ERROR
     else
-        install_reseller_package && create_reseller && write_packages && update_ve_cfg || rc=$TSL3_EXIT_ERROR
+        install_reseller_package && create_reseller && write_packages && update_ve_cfg \
+            && set_default_limits && apply_lve_limits || rc=$TSL3_EXIT_ERROR
     fi
     cleanup_tmp
 
