@@ -16,6 +16,9 @@
 #                               4-8 chars, must start with a letter)
 #               --domain NAME   Override the reseller domain
 #                               (default: <reseller>.<short hostname>.com)
+#               --packages-only Reseller already exists: only install its user
+#                               packages and LVE limits (the reseller and the
+#                               reseller package are not touched)
 #               -n, --dry-run   Show what would be done, change nothing
 #               -y, --yes       Do not ask for confirmation
 #               -h, --help      Show this help
@@ -23,7 +26,8 @@
 # Requires    : root, DirectAdmin (da binary), CloudLinux (lvectl),
 #               curl, awk, sed, install, mktemp, getent, cmp
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
-# Files       : wp_packages.list         user package names (one per line)
+# Files       : all in the files/wp_packages/ folder of the repository
+#               wp_packages.list         user package names (one per line)
 #               wp_reseller_islh.pkg     DirectAdmin reseller package "islh"
 #               wp_pkg_<name>.pkg        DirectAdmin user package, one per name
 #               wp_lve_packages.xml      LVE <package> blocks, reseller="@RESELLER@"
@@ -48,6 +52,8 @@ readonly RESELLER_EMAIL="syslog@log.iranserver.com"
 readonly DOMAIN_SUFFIX="com"
 readonly PASSWORD_LENGTH=20
 readonly RESELLER_PKG_NAME="islh"
+# Sub folder of the repository files/ folder that holds every data file of this script.
+readonly FILES_SUBDIR="wp_packages"
 readonly LIST_FILE_NAME="wp_packages.list"
 readonly RESELLER_PKG_FILE="wp_reseller_islh.pkg"
 readonly USER_PKG_PREFIX="wp_pkg_"
@@ -65,6 +71,7 @@ RESELLER_NAME=""
 RESELLER_DOMAIN=""
 DOMAIN_OVERRIDE=""
 ASSUME_YES="false"
+PACKAGES_ONLY="false"
 BUNDLE_DIR=""
 LVE_BLOCKS_FILE=""
 PACKAGE_NAMES=()
@@ -86,18 +93,22 @@ Options:
                   4-8 chars, must start with a letter)
   --domain NAME   Override the reseller domain
                   (default: <reseller>.<short hostname>.${DOMAIN_SUFFIX})
+  --packages-only Reseller already exists: only install its user packages
+                  and LVE limits (the reseller and the reseller package
+                  are not created or changed)
   -n, --dry-run   Show what would be done, change nothing
   -y, --yes       Do not ask for confirmation
   -h, --help      Show this help
   -V, --version   Show the script version
 
 The reseller is created with the reseller package "${RESELLER_PKG_NAME}".
-Package data comes from the wp_* files of the files/ folder in the TSL3
-repository (${LIST_FILE_NAME}, ${RESELLER_PKG_FILE},
+Package data comes from files/${FILES_SUBDIR}/ in the TSL3 repository
+(${LIST_FILE_NAME}, ${RESELLER_PKG_FILE},
 ${USER_PKG_PREFIX}<name>.pkg, ${LVE_TEMPLATE}).
 
-Example:
+Examples:
   ${TSL3_SCRIPT_NAME}.sh islh775
+  ${TSL3_SCRIPT_NAME}.sh --packages-only islh775
 EOF
 }
 
@@ -141,6 +152,9 @@ parse_args() {
                 ;;
             -y|--yes)
                 ASSUME_YES="true"
+                ;;
+            --packages-only)
+                PACKAGES_ONLY="true"
                 ;;
             --domain)
                 if (($# < 2)); then
@@ -198,6 +212,15 @@ validate_inputs() {
     if ! check_regex "$RESELLER_NAME" '^[a-z][a-z0-9]{3,7}$'; then
         echo_error "Invalid reseller name '${RESELLER_NAME}' (4-8 lowercase letters/digits, must start with a letter)"
         exit "$TSL3_EXIT_USAGE"
+    fi
+
+    # The domain and the email are only used to create the reseller.
+    if [[ "$PACKAGES_ONLY" == "true" ]]; then
+        if [[ -n "$DOMAIN_OVERRIDE" ]]; then
+            echo_error "--domain cannot be used with --packages-only (the reseller is not created)"
+            exit "$TSL3_EXIT_USAGE"
+        fi
+        return 0
     fi
 
     if [[ -n "$DOMAIN_OVERRIDE" ]]; then
@@ -285,11 +308,17 @@ is_reseller_account() {
 
 # Function    : check_name_collision
 # Description : Fails when the name is already taken by something that is not a reseller.
+#               With --packages-only the reseller must already exist.
 # Arguments   : none
-# Returns     : 0 if usable, 1 if the name is taken by another account
+# Returns     : 0 if usable, 1 if the name is taken by another account or, with
+#               --packages-only, when the reseller does not exist
 check_name_collision() {
     if is_reseller_account; then
         return 0
+    fi
+    if [[ "$PACKAGES_ONLY" == "true" ]]; then
+        echo_error "--packages-only: '${RESELLER_NAME}' is not an existing DirectAdmin reseller"
+        return 1
     fi
     if [[ -e "${DA_USERS_DIR}/${RESELLER_NAME}" ]]; then
         echo_error "'${RESELLER_NAME}' exists in DirectAdmin but is not a reseller"
@@ -392,7 +421,9 @@ validate_bundle_content() {
     local xml_sorted
     local template="${BUNDLE_DIR}/${LVE_TEMPLATE}"
 
-    validate_pkg_file "${BUNDLE_DIR}/${RESELLER_PKG_FILE}" "$RESELLER_PKG_FILE" || return 1
+    if [[ "$PACKAGES_ONLY" != "true" ]]; then
+        validate_pkg_file "${BUNDLE_DIR}/${RESELLER_PKG_FILE}" "$RESELLER_PKG_FILE" || return 1
+    fi
     for name in "${PACKAGE_NAMES[@]}"; do
         validate_pkg_file "${BUNDLE_DIR}/${USER_PKG_PREFIX}${name}.pkg" "${USER_PKG_PREFIX}${name}.pkg" || return 1
     done
@@ -425,11 +456,17 @@ prepare_bundle() {
     BUNDLE_DIR=$(mktemp -d "${TSL3_TMP_DIR}/${SCRIPT_NAME}.XXXXXX") || return 1
     TMP_DIRS+=("$BUNDLE_DIR")
 
-    echo_info "Downloading package files from the files/ folder"
+    # fetch_file only accepts plain file names and downloads from TSL3_FILES_URL, so the
+    # sub folder is added to that base URL once instead of reimplementing the download.
+    TSL3_FILES_URL="${TSL3_FILES_URL}/${FILES_SUBDIR}"
+
+    echo_info "Downloading package files from files/${FILES_SUBDIR}"
     fetch_data_file "$LIST_FILE_NAME" || return 1
     read_package_list || return 1
 
-    fetch_data_file "$RESELLER_PKG_FILE" || return 1
+    if [[ "$PACKAGES_ONLY" != "true" ]]; then
+        fetch_data_file "$RESELLER_PKG_FILE" || return 1
+    fi
     fetch_data_file "$LVE_TEMPLATE" || return 1
     for name in "${PACKAGE_NAMES[@]}"; do
         fetch_data_file "${USER_PKG_PREFIX}${name}.pkg" || return 1
@@ -463,10 +500,15 @@ confirm_action() {
         pkg_state="exists, replaced if different (backup is kept)"
     fi
 
-    echo_info "Reseller         : ${RESELLER_NAME} (${reseller_state})"
-    echo_info "Reseller package : ${RESELLER_PKG_NAME} (${pkg_state})"
-    echo_info "Email            : ${RESELLER_EMAIL}"
-    echo_info "Domain           : ${RESELLER_DOMAIN}"
+    if [[ "$PACKAGES_ONLY" == "true" ]]; then
+        echo_info "Mode             : --packages-only (reseller and reseller package are not touched)"
+        echo_info "Reseller         : ${RESELLER_NAME} (existing)"
+    else
+        echo_info "Reseller         : ${RESELLER_NAME} (${reseller_state})"
+        echo_info "Reseller package : ${RESELLER_PKG_NAME} (${pkg_state})"
+        echo_info "Email            : ${RESELLER_EMAIL}"
+        echo_info "Domain           : ${RESELLER_DOMAIN}"
+    fi
     echo_info "User packages    : ${PACKAGE_NAMES[*]}"
     echo_info "LVE file         : ${VE_CFG} (backup is kept next to it)"
 
@@ -856,7 +898,11 @@ main() {
         exit "$TSL3_EXIT_ERROR"
     fi
 
-    install_reseller_package && create_reseller && write_packages && update_ve_cfg || rc=$TSL3_EXIT_ERROR
+    if [[ "$PACKAGES_ONLY" == "true" ]]; then
+        write_packages && update_ve_cfg || rc=$TSL3_EXIT_ERROR
+    else
+        install_reseller_package && create_reseller && write_packages && update_ve_cfg || rc=$TSL3_EXIT_ERROR
+    fi
     cleanup_tmp
 
     if ((rc != 0)); then
