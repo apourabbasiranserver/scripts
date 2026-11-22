@@ -13,15 +13,17 @@ log_start
 # ==========================================================
 # Script      : solusvm_master_config.sh
 # Description : Master script that prepares a SolusVM KVM node in one run. It runs, in this order,
-#               install_solusvm.sh, setup_bridge.sh and setup_vg_vps.sh with the same inputs they
-#               take on their own. The first step that fails stops the whole process and the
-#               remaining steps are skipped. After every step its result is printed, and a summary
-#               of all steps is printed at the end. Before the first step the script restarts itself
+#               setup_bridge.sh, setup_vg_vps.sh and install_solusvm.sh with the same inputs they
+#               take on their own (the network and the storage come first, SolusVM last). The first
+#               step that fails stops the whole process and the remaining steps are skipped. After
+#               every step its result is printed. At the end the screen is cleared and a final report
+#               (summary and the output of every step) is printed, also when the user answers no.
+#               Before the first step the script restarts itself
 #               inside a screen session (named solusvm_master_config), so a dropped SSH connection
 #               does not stop the work; setup_bridge can cut the connection for a moment.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.1.0
+# Version     : 1.2.0
 # Usage       : solusvm_master_config.sh -t|--type <isvps|isvps-ir|euvps|irvps> [--dry-run] [--yes] [-v]
 #                    [--no-screen] [--wipe] [--vg <name>] [--md <name>] [--extent <MiB>]
 #                    <interface> <ip_address/prefix> <gateway> <dns_servers> [<disk1> <disk2>]
@@ -45,15 +47,17 @@ log_start
 # Requires    : root, curl, bash, screen (installed when missing, unless --no-screen), plus the
 #               requirements of the three steps (NetworkManager, mdadm, lvm2 ...)
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission; when a step fails, its exit code is returned
-# Files       : downloads install_solusvm.sh, setup_bridge.sh and setup_vg_vps.sh from the repo to the TSL3 temp dir
+# Files       : downloads setup_bridge.sh, setup_vg_vps.sh and install_solusvm.sh from the repo to the TSL3 temp dir
 # ==========================================================
 
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 SCRIPTS_BASE_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation"
 SCREEN_SESSION="solusvm_master_config"
 VALID_TYPES="isvps isvps-ir euvps irvps"
 # The order is the order of execution.
-STEP_NAMES=("install_solusvm" "setup_bridge" "setup_vg_vps")
+# The network and the storage must be ready before SolusVM is installed.
+STEP_NAMES=("setup_bridge" "setup_vg_vps" "install_solusvm")
+SKIP_REASON="an earlier step failed"
 
 ASSUME_YES="false"
 VERBOSE="false"
@@ -75,6 +79,7 @@ PIPELINE_RC=0
 
 declare -A STEP_FILES=()
 STEP_RESULTS=()
+STEP_OUTPUTS=()
 
 # Function    : print_help
 # Description : Prints usage information.
@@ -84,7 +89,7 @@ print_help() {
     cat <<EOF
 ${SCRIPT_NAME} ${SCRIPT_VERSION}
 
-Runs install_solusvm.sh, setup_bridge.sh and setup_vg_vps.sh in this order.
+Runs setup_bridge.sh, setup_vg_vps.sh and install_solusvm.sh in this order.
 The first step that fails stops the whole process.
 
 Usage:
@@ -386,14 +391,14 @@ ensure_screen() {
 confirm_run() {
     local answer=""
 
-    echo_info "Plan: 1) install_solusvm --type ${VPS_TYPE}"
-    echo_info "Plan: 2) setup_bridge ${INTERFACE} ${IP_ADDRESS} ${GATEWAY} ${DNS_SERVERS}"
-    echo_info "Plan: 3) setup_vg_vps${DISK1:+ ${DISK1} ${DISK2}}${VG_NAME:+ --vg ${VG_NAME}}${MD_NAME:+ --md ${MD_NAME}}${EXTENT_MB:+ --extent ${EXTENT_MB}}"
+    echo_info "Plan: 1) setup_bridge ${INTERFACE} ${IP_ADDRESS} ${GATEWAY} ${DNS_SERVERS}"
+    echo_info "Plan: 2) setup_vg_vps${DISK1:+ ${DISK1} ${DISK2}}${VG_NAME:+ --vg ${VG_NAME}}${MD_NAME:+ --md ${MD_NAME}}${EXTENT_MB:+ --extent ${EXTENT_MB}}"
+    echo_info "Plan: 3) install_solusvm --type ${VPS_TYPE}"
     [[ "$WIPE" == "true" ]] && echo_warning "--wipe is set: existing data on the RAID disks will be ERASED"
 
     [[ "$ASSUME_YES" == "true" || "$TSL3_DRY_RUN" == "true" ]] && return 0
 
-    echo_warning "SolusVM will be installed, the network will move to a bridge and the disks will be partitioned. Use a console or a screen session."
+    echo_warning "The network will move to a bridge, the disks will be partitioned and SolusVM will be installed. Use a console or a screen session."
     # The prompt is written to /dev/tty by hand: with stdin redirected, "read -p" would not show it.
     if ! { printf 'Continue? [y/N]: ' >/dev/tty; } 2>/dev/null; then
         echo_error "No terminal available for confirmation; use --yes to continue"
@@ -450,27 +455,34 @@ find_step_log() {
     return 0
 }
 
-# Function    : print_step_output
+# Function    : collect_step_output
 # Description : Prints the result lines of a finished step, taken from its log: the SUCCESS lines
 #               (for example the SolusVM ID Key and ID Password) or, for a failed step, its last
-#               ERROR lines. They go to the terminal only; the step's own log already holds them.
-# Arguments   : $1 - step name, $2 - exit code, $3 - step log path
-# Returns     : Always 0
-print_step_output() {
-    local name="$1" rc="$2" log="$3" lines line
+#               ERROR lines. It must not log anything itself, because its output is captured.
+# Arguments   : $1 - exit code, $2 - step log path
+# Returns     : prints the lines; 0 always
+collect_step_output() {
+    local rc="$1" log="$2"
 
-    if [[ -z "$log" || ! -r "$log" ]]; then
-        echo_warning "[${name}] log file not found; no output to show"
-        return 0
-    fi
+    [[ -n "$log" && -r "$log" ]] || return 0
     if [[ "$rc" -eq 0 ]]; then
-        lines=$(grep -E '^\[[^]]*\] \[SUCCESS\] - ' "$log" | grep -v 'script completed successfully' \
-            | sed -E 's/^\[[^]]*\] \[[^]]*\] - //')
+        grep -E '^\[[^]]*\] \[SUCCESS\] - ' "$log" | grep -v 'script completed successfully' \
+            | sed -E 's/^\[[^]]*\] \[[^]]*\] - //'
     else
-        lines=$(grep -E '^\[[^]]*\] \[ERROR  \] - ' "$log" | tail -n 5 | sed -E 's/^\[[^]]*\] \[[^]]*\] - //')
+        grep -E '^\[[^]]*\] \[ERROR  \] - ' "$log" | tail -n 5 | sed -E 's/^\[[^]]*\] \[[^]]*\] - //'
     fi
-    [[ -n "$lines" ]] || return 0
+    return 0
+}
 
+# Function    : show_step_output
+# Description : Prints the collected output of a step to the terminal only (the step's own log
+#               already holds it).
+# Arguments   : $1 - step name, $2 - output text
+# Returns     : Always 0
+show_step_output() {
+    local name="$1" lines="$2" line
+
+    [[ -n "$lines" ]] || return 0
     echo_no_log "Output of ${name}:"
     while IFS= read -r line; do
         echo_no_log "    ${line}"
@@ -484,7 +496,7 @@ print_step_output() {
 # Arguments   : $1 - position, $2 - step name, $3.. - arguments of the step
 # Returns     : the exit code of the step
 run_step() {
-    local position="$1" name="$2" rc start duration log
+    local position="$1" name="$2" rc start duration log output
     shift 2
 
     log_separator
@@ -502,8 +514,14 @@ run_step() {
         echo_error "[${position}/${#STEP_NAMES[@]}] ${name} FAILED with exit code ${rc} (${duration}s)"
         STEP_RESULTS+=("${name}: FAILED, exit code ${rc} (${duration}s)")
     fi
-    [[ -n "$log" ]] && echo_info "Log of ${name}: ${log}"
-    print_step_output "$name" "$rc" "$log"
+    if [[ -n "$log" ]]; then
+        echo_info "Log of ${name}: ${log}"
+    else
+        echo_warning "[${name}] log file not found; no output to show"
+    fi
+    output=$(collect_step_output "$rc" "$log")
+    STEP_OUTPUTS+=("$output")
+    show_step_output "$name" "$output"
     return "$rc"
 }
 
@@ -544,11 +562,19 @@ run_pipeline() {
 }
 
 # Function    : print_summary
-# Description : Prints the result of every step; the steps that did not run are shown as skipped.
+# Description : Clears the terminal, then prints the result of every step and the output each step
+#               produced (for example the SolusVM ID Key and ID Password). Steps that did not run are
+#               shown as skipped with SKIP_REASON. Used for every ending: success, failure or "no".
 # Arguments   : None
 # Returns     : Always 0
 print_summary() {
     local i total="${#STEP_NAMES[@]}"
+
+    # The steps print a lot; clear the screen so the final report is the only thing left. Only for a
+    # real terminal, so redirected output and logs are never filled with escape codes.
+    if [[ -t 1 && "$SILENT_MODE" != "true" ]]; then
+        printf '\033[H\033[2J\033[3J'
+    fi
 
     log_separator
     echo_info "Summary of ${SCRIPT_NAME}:"
@@ -556,8 +582,11 @@ print_summary() {
         if [[ $i -lt ${#STEP_RESULTS[@]} ]]; then
             echo_info "  [$((i + 1))/${total}] ${STEP_RESULTS[$i]}"
         else
-            echo_warning "  [$((i + 1))/${total}] ${STEP_NAMES[$i]}: SKIPPED (an earlier step failed)"
+            echo_warning "  [$((i + 1))/${total}] ${STEP_NAMES[$i]}: SKIPPED (${SKIP_REASON})"
         fi
+    done
+    for ((i = 0; i < ${#STEP_OUTPUTS[@]}; i++)); do
+        show_step_output "${STEP_NAMES[$i]}" "${STEP_OUTPUTS[$i]}"
     done
     return 0
 }
@@ -589,8 +618,17 @@ main() {
     # The run inside screen does the work; this outer run is finished.
     [[ "$SCREEN_LAUNCHED" == "true" ]] && return "$TSL3_EXIT_OK"
 
-    confirm_run || { echo_notice "Aborted by user"; return "$TSL3_EXIT_ERROR"; }
-    download_steps || return "$TSL3_EXIT_ERROR"
+    if ! confirm_run; then
+        SKIP_REASON="aborted by user"
+        print_summary
+        echo_notice "Aborted by user; nothing was changed"
+        return "$TSL3_EXIT_ERROR"
+    fi
+    if ! download_steps; then
+        SKIP_REASON="the step scripts could not be downloaded"
+        print_summary
+        return "$TSL3_EXIT_ERROR"
+    fi
 
     run_pipeline
     print_summary
@@ -599,7 +637,7 @@ main() {
         return "$PIPELINE_RC"
     fi
 
-    echo_success "All steps finished: SolusVM installed, bridge configured, VG ready. Log file: ${LOG_FILE}"
+    echo_success "All steps finished: bridge configured, VG ready, SolusVM installed. Log file: ${LOG_FILE}"
     return "$TSL3_EXIT_OK"
 }
 
