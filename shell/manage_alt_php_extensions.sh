@@ -14,8 +14,8 @@ log_start
 #               through selectorctl for global defaults and all existing users.
 # Team        : Tech Support L3
 # Author      : ar.hosseini
-# Version     : 1.1.0
-# Usage       : bash manage_alt_php_extensions.sh [-e MODULE] [-p VERSION|all] [--check|--enable|--disable|--list] [--dry-run] [--yes] [--force-disable-conflict]
+# Version     : 1.2.0
+# Usage       : bash manage_alt_php_extensions.sh [-e MODULE[,MODULE...]] [-p VERSION|all] [--check|--enable|--disable|--list] [--dry-run] [--yes] [--force-disable-conflict]
 # Options     : -e, --ext MODULE             Extension name
 #               -p, --php VERSION|all       ALT-PHP version (8.2, 82, php82) or all
 #               --check                    Inspect current state (default)
@@ -33,7 +33,7 @@ log_start
 # Files       : /etc/cl.selector/php.extensions.conflicts (read-only, optional)
 # ==========================================================
 
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 echo_info "Version: $SCRIPT_VERSION"
 CONFLICTS_FILE="/etc/cl.selector/php.extensions.conflicts"
 ALT_PHP_ROOT="/opt/alt"
@@ -48,6 +48,17 @@ FORCE_DISABLE_CONFLICT=false
 VERBOSE=false
 ACTIVE_UNMANAGED_CONFLICTS=()
 
+# Default extension set requested for the TSL3 ALT-PHP baseline.
+# Built-in extensions are checked through selectorctl and are not force-installed.
+DEFAULT_EXTENSIONS=(
+    spl reflection phar pdo core ctype calendar bz2 sourceguardian simplexml
+    filter exif dom date curl i360 hash gettext gd ftp json ioncube_loader imap
+    igbinary iconv mysqli msgpack mbstring litespeed libxml pdo_mysql pcre pcntl
+    openssl mysqlnd session redis readline posix pdo_sqlite tokenizer standard
+    sqlite3 sockets shmop zip xsl xmlwriter xmlreader xml zlib
+)
+REQUESTED_EXTENSIONS=()
+
 # Function    : print_help
 # Description : Prints command usage and supported options.
 # Arguments   : none
@@ -58,8 +69,9 @@ Usage:
   bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/manage_alt_php_extensions.sh) [options]
 
 Options:
-  -e, --ext MODULE             Extension name
+  -e, --ext MODULE[,MODULE...] Extension name(s), comma-separated
   -p, --php VERSION|all        ALT-PHP version: 82, 8.2, php82, or all
+      If --ext is omitted, the predefined extension set is processed.
       --check                  Inspect current state (default)
       --enable                 Enable globally and for all existing users
       --disable                Disable globally and for all existing users
@@ -73,6 +85,7 @@ Options:
 
 Examples:
   bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/manage_alt_php_extensions.sh) -e redis -p 82 --check
+  bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/manage_alt_php_extensions.sh) -p all --enable --yes
   bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/manage_alt_php_extensions.sh) -e redis -p all --enable
   bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/manage_alt_php_extensions.sh) -e redis -p 8.2 --enable --dry-run
 HELP
@@ -123,8 +136,8 @@ parse_arguments() {
         echo_error "PHP version cannot be empty."
         return 2
     fi
-    if [[ -n "$EXTENSION" ]] && ! [[ "$EXTENSION" =~ ^[A-Za-z0-9_]+$ ]]; then
-        echo_error "Invalid extension name: $EXTENSION"
+    if [[ -n "$EXTENSION" ]] && ! [[ "$EXTENSION" =~ ^[A-Za-z0-9_,]+$ ]]; then
+        echo_error "Invalid extension list: $EXTENSION"
         return 2
     fi
     if [[ -n "$PHP_VERSION" ]]; then
@@ -148,6 +161,38 @@ parse_arguments() {
         TSL3_DRY_RUN=true
     fi
     return 0
+}
+
+# Function    : prepare_extension_list
+# Description : Builds the requested extension list from --ext or the predefined baseline.
+# Arguments   : none
+# Returns     : fills REQUESTED_EXTENSIONS with unique normalized names
+prepare_extension_list() {
+    local item normalized
+    local -A seen=()
+    REQUESTED_EXTENSIONS=()
+    if [[ "$ACTION" == "list" ]]; then
+        return 0
+    fi
+    if [[ -n "$EXTENSION" ]]; then
+        IFS=',' read -r -a REQUESTED_EXTENSIONS <<< "$EXTENSION"
+    else
+        REQUESTED_EXTENSIONS=("${DEFAULT_EXTENSIONS[@]}")
+        echo_info "No --ext specified; using the predefined TSL3 extension set (${#REQUESTED_EXTENSIONS[@]} extensions)."
+    fi
+    local -a unique=()
+    for item in "${REQUESTED_EXTENSIONS[@]}"; do
+        normalized="${item,,}"
+        [[ "$normalized" =~ ^[a-z0-9_]+$ ]] || {
+            echo_error "Invalid extension name in list: $item"
+            return 2
+        }
+        [[ -n "${seen[$normalized]:-}" ]] && continue
+        seen[$normalized]=1
+        unique+=("$normalized")
+    done
+    REQUESTED_EXTENSIONS=("${unique[@]}")
+    ((${#REQUESTED_EXTENSIONS[@]})) || { echo_error "Extension list is empty."; return 2; }
 }
 
 # Function    : get_available_versions
@@ -690,6 +735,18 @@ verify_user_extension_state() {
     return 0
 }
 
+# Function    : is_builtin_extension
+# Description : Identifies core PHP modules that do not require a separate ALT-PHP package.
+# Arguments   : $1 - extension name
+# Returns     : 0 for known core modules, 1 otherwise
+is_builtin_extension() {
+    case "${1,,}" in
+        core|spl|reflection|phar|pdo|ctype|calendar|simplexml|filter|date|hash|ftp|json|libxml|pcre|session|tokenizer|standard|xml|zlib|openssl|iconv|readline|posix|sockets|shmop|xmlwriter|xmlreader)
+            return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Function    : process_version
 # Description : Checks, lists, enables or disables the selected extension for one PHP version.
 # Arguments   : $1 - normalized PHP version
@@ -725,6 +782,10 @@ process_version() {
     fi
     local module_file=""
     module_file=$(find_extension_module "$version" "$EXTENSION") || module_file=""
+    if [[ "$state" == "?" ]] && is_builtin_extension "$EXTENSION" && php_cli_has_extension "$version" "$EXTENSION"; then
+        state="~"
+        echo_info "'$EXTENSION' is a core PHP module loaded by the ALT-PHP CLI; no separate package installation is needed."
+    fi
     if [[ "$ACTION" == "enable" && "$state" != "~" && -z "$module_file" ]]; then
         local install_rc=0
         install_missing_extension "$version" "$EXTENSION" || install_rc=$?
@@ -941,7 +1002,7 @@ verify_cloudlinux_installation() {
 # Arguments   : $@ - command-line arguments
 # Returns     : standard TSL3 exit code
 main() {
-    local rc=0 version
+    local rc=0 version extension item_rc
     local -a SELECTED_VERSIONS=()
     parse_arguments "$@" || return $?
     echo_info "Control panel: $(get_control_panel); web server: $(get_web_server)"
@@ -956,8 +1017,8 @@ main() {
     fi
 
     choose_php_version || return $?
-    if [[ "$ACTION" != "list" && -z "$EXTENSION" ]]; then
-        choose_extension "${SELECTED_VERSIONS[0]}" || return $?
+    if [[ "$ACTION" != "list" ]]; then
+        prepare_extension_list || return $?
     fi
 
     if [[ "$ACTION" == "enable" || "$ACTION" == "disable" ]]; then
@@ -970,10 +1031,20 @@ main() {
     for version in "${SELECTED_VERSIONS[@]}"; do
         echo_info "Processing PHP $(display_php_version "$version")"
         [[ "$VERBOSE" == "true" ]] && echo_trace "ALT-PHP root: ${ALT_PHP_ROOT}/php${version}; action: $ACTION"
-        process_version "$version" || rc=$?
-        if ((rc != 0)); then
-            echo_error "Operation failed for PHP ${version:0:1}.${version:1}; continuing with remaining selected versions."
+        if [[ "$ACTION" == "list" ]]; then
+            process_version "$version" || rc=$?
+            continue
         fi
+        for extension in "${REQUESTED_EXTENSIONS[@]}"; do
+            EXTENSION="$extension"
+            echo_info "Processing extension '$EXTENSION' for PHP $(display_php_version "$version")"
+            item_rc=0
+            process_version "$version" || item_rc=$?
+            if ((item_rc != 0)); then
+                echo_error "Extension '$EXTENSION' failed for PHP $(display_php_version "$version"); continuing with remaining extensions."
+                rc=1
+            fi
+        done
     done
     return "$rc"
 }
