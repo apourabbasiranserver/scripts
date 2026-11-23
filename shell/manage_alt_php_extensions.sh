@@ -14,7 +14,7 @@ log_start
 #               through selectorctl for global defaults and all existing users.
 # Team        : Tech Support L3
 # Author      : ar.hosseini
-# Version     : 1.0.0
+# Version     : 1.1.0
 # Usage       : bash manage_alt_php_extensions.sh [-e MODULE] [-p VERSION|all] [--check|--enable|--disable|--list] [--dry-run] [--yes] [--force-disable-conflict]
 # Options     : -e, --ext MODULE             Extension name
 #               -p, --php VERSION|all       ALT-PHP version (8.2, 82, php82) or all
@@ -28,12 +28,12 @@ log_start
 #               -v, --verbose              Show detailed diagnostics
 #               -V, --version              Print script version
 #               -h, --help                 Print this help
-# Requires    : CloudLinux OS, selectorctl, curl; optional dnf/yum and repoquery for missing packages; root for changes
+# Requires    : CloudLinux OS (including AlmaLinux-based CloudLinux 10), cldetect or legacy OS detection, selectorctl, curl; optional dnf/yum and repoquery; root for changes
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
 # Files       : /etc/cl.selector/php.extensions.conflicts (read-only, optional)
 # ==========================================================
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 echo_info "Version: $SCRIPT_VERSION"
 CONFLICTS_FILE="/etc/cl.selector/php.extensions.conflicts"
 ALT_PHP_ROOT="/opt/alt"
@@ -55,7 +55,7 @@ ACTIVE_UNMANAGED_CONFLICTS=()
 print_help() {
     cat <<'HELP'
 Usage:
-  bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/manage_alt_php_extensions.sh) [options]
+  bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/manage_alt_php_extensions.sh) [options]
 
 Options:
   -e, --ext MODULE             Extension name
@@ -72,9 +72,9 @@ Options:
   -h, --help                   Print this help
 
 Examples:
-  bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/manage_alt_php_extensions.sh) -e redis -p 82 --check
-  bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/manage_alt_php_extensions.sh) -e redis -p all --enable
-  bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/installation/manage_alt_php_extensions.sh) -e redis -p 8.2 --enable --dry-run
+  bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/manage_alt_php_extensions.sh) -e redis -p 82 --check
+  bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/manage_alt_php_extensions.sh) -e redis -p all --enable
+  bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/manage_alt_php_extensions.sh) -e redis -p 8.2 --enable --dry-run
 HELP
 }
 
@@ -884,6 +884,58 @@ print_restart_guidance() {
     esac
 }
 
+# Function    : verify_cloudlinux_installation
+# Description : Detects CloudLinux using cldetect when available, including
+#               CloudLinux 10 Subsystem Mode on an AlmaLinux base OS.
+# Arguments   : none
+# Returns     : 0 when CloudLinux is detected, 3 otherwise
+verify_cloudlinux_installation() {
+    local cldetect_bin="" edition="" detect_rc=0
+
+    if [[ -x "/usr/bin/cldetect" ]]; then
+        cldetect_bin="/usr/bin/cldetect"
+    elif check_binary cldetect; then
+        cldetect_bin="$(command -v cldetect)"
+    fi
+
+    if [[ -n "$cldetect_bin" ]]; then
+        edition=$("$cldetect_bin" --detect-edition 2>&1) || detect_rc=$?
+        if ((detect_rc != 0)); then
+            echo_error "CloudLinux detection failed: cldetect --detect-edition returned exit code $detect_rc: $edition"
+            return "$TSL3_EXIT_DEPENDENCY"
+        fi
+        if [[ -z "${edition//[[:space:]]/}" ]]; then
+            echo_error "CloudLinux detection failed: cldetect --detect-edition returned empty output."
+            return "$TSL3_EXIT_DEPENDENCY"
+        fi
+        if [[ "$edition" =~ [Ee]rror|[Ff]ailed|[Uu]nknown ]]; then
+            echo_error "CloudLinux detection returned an unusable edition result: $edition"
+            return "$TSL3_EXIT_DEPENDENCY"
+        fi
+        echo_info "CloudLinux detected by cldetect: $edition"
+        return 0
+    fi
+
+    # CloudLinux 10 intentionally keeps AlmaLinux in /etc/os-release.
+    # On that base OS, cldetect is mandatory; legacy ID-based detection is unsafe.
+    if grep -Eq '^ID="?almalinux"?$' /etc/os-release 2>/dev/null; then
+        local os_version
+        os_version=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release 2>/dev/null | head -n 1)
+        if [[ "$os_version" == 10* ]]; then
+            echo_error "AlmaLinux $os_version was detected, but cldetect is unavailable. CloudLinux 10 Subsystem Mode cannot be verified."
+            return "$TSL3_EXIT_DEPENDENCY"
+        fi
+    fi
+
+    if is_cloudlinux; then
+        echo_info "CloudLinux detected through legacy OS identification."
+        return 0
+    fi
+
+    echo_error "CloudLinux OS could not be verified. cldetect is unavailable and legacy CloudLinux detection did not match."
+    return "$TSL3_EXIT_DEPENDENCY"
+}
+
 # Function    : main
 # Description : Validates the environment and runs the requested operation.
 # Arguments   : $@ - command-line arguments
@@ -894,10 +946,7 @@ main() {
     parse_arguments "$@" || return $?
     echo_info "Control panel: $(get_control_panel); web server: $(get_web_server)"
 
-    if ! is_cloudlinux; then
-        echo_error "This script requires CloudLinux OS."
-        return "$TSL3_EXIT_DEPENDENCY"
-    fi
+    verify_cloudlinux_installation || return "$TSL3_EXIT_DEPENDENCY"
     if ! check_binary selectorctl; then
         echo_error "Required binary 'selectorctl' was not found."
         return "$TSL3_EXIT_DEPENDENCY"
