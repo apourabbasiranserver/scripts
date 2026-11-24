@@ -11,24 +11,31 @@ log_start
 # ==========================================================
 # Script      : fix_pam.sh
 # Description : Comments out the '-session optional pam_systemd.so' line
-#               in every file under /etc/pam.d.
+#               in every file under /etc/pam.d, and binds systemd-logind
+#               to dbus-broker via a systemd drop-in (then daemon-reload).
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.0.0
+# Version     : 1.1.0
 # Usage       : fix_pam.sh [--dry-run] [-h|--help] [-V|--version]
 # Options     : --dry-run       Show which files would change without editing them
 #               -h, --help      Show usage
 #               -V, --version   Show script version
-# Requires    : root, grep, sed
+# Requires    : root, grep, sed, systemctl
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
-# Files       : none
+# Files       : /etc/systemd/system/systemd-logind.service.d/20-bind-dbus.conf
 # ==========================================================
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 
 PAM_DIR="/etc/pam.d"
 # Matches an active (not commented) "-session optional pam_systemd.so" line.
 PAM_LINE_REGEX='^-session[[:space:]]\+optional[[:space:]]\+pam_systemd.so'
+
+DROPIN_DIR="/etc/systemd/system/systemd-logind.service.d"
+DROPIN_FILE="${DROPIN_DIR}/20-bind-dbus.conf"
+DROPIN_CONTENT='[Unit]
+BindsTo=dbus-broker.service
+After=dbus-broker.service'
 
 # Function    : print_help
 # Description : Prints usage information.
@@ -72,8 +79,40 @@ parse_arguments() {
     return 0
 }
 
+# Function    : write_dropin
+# Description : Writes the logind drop-in content to DROPIN_FILE.
+# Arguments   : None
+# Returns     : 0 on success, non-zero on write failure
+write_dropin() {
+    printf '%s\n' "$DROPIN_CONTENT" > "$DROPIN_FILE"
+}
+
+# Function    : fix_logind_dropin
+# Description : Makes systemd-logind bound to dbus-broker through a systemd drop-in,
+#               then reloads systemd. Skipped when the drop-in is already in place.
+# Arguments   : None
+# Returns     : 0 on success or when nothing to do, 1 on error
+fix_logind_dropin() {
+    if [[ -f "$DROPIN_FILE" ]] && [[ "$(cat "$DROPIN_FILE")" == "$DROPIN_CONTENT" ]]; then
+        echo_info "logind drop-in already in place: ${DROPIN_FILE}"
+        return 0
+    fi
+
+    echo_info "Creating logind drop-in: ${DROPIN_FILE}"
+    run_or_dry mkdir -p "$DROPIN_DIR" || return 1
+    if [[ "$TSL3_DRY_RUN" == "true" ]]; then
+        echo_notice "[DRY-RUN] write ${DROPIN_FILE}"
+    else
+        write_dropin || return 1
+    fi
+    run_or_dry systemctl daemon-reload || return 1
+    echo_success "logind drop-in created and systemd reloaded"
+    return 0
+}
+
 # Function    : main
-# Description : Finds PAM files with an active pam_systemd session line and comments it out.
+# Description : Comments out the active pam_systemd session line in /etc/pam.d
+#               and binds systemd-logind to dbus-broker.
 # Arguments   : $@ - Script arguments
 # Returns     : Standard TSL3 exit code
 main() {
@@ -85,7 +124,7 @@ main() {
     echo_info "Version: ${SCRIPT_VERSION}"
 
     require_root || return "$TSL3_EXIT_PERMISSION"
-    for bin in grep sed; do
+    for bin in grep sed systemctl; do
         if ! check_binary "$bin"; then
             echo_error "Required dependency not found: ${bin}"
             return "$TSL3_EXIT_DEPENDENCY"
@@ -120,6 +159,11 @@ main() {
     else
         echo_success "Files updated: ${updated}"
     fi
+
+    fix_logind_dropin || {
+        echo_error "Failed to configure the systemd-logind drop-in"
+        return "$TSL3_EXIT_ERROR"
+    }
     return "$TSL3_EXIT_OK"
 }
 
