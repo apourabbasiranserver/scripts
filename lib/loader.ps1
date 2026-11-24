@@ -203,7 +203,7 @@ function Send-Tsl3RunMail {
 
         $timeout = 10
         if ((Get-Tsl3Env 'TSL3_MAIL_TIMEOUT') -match '^\d+$' -and [int](Get-Tsl3Env 'TSL3_MAIL_TIMEOUT') -gt 0) { $timeout = [int](Get-Tsl3Env 'TSL3_MAIL_TIMEOUT') }
-        $panelUrl = Get-Tsl3Env 'TSL3_PANEL_URL' 'http://dash.techsup.ir:3000'
+        $panelUrl = Get-Tsl3Env 'TSL3_PANEL_URL' 'https://dash.techsup.ir'
         $g = $global:Tsl3
 
         $servers = @(); $port = 25; $cred = $null
@@ -312,7 +312,10 @@ function Stop-Tsl3Run {
         }
         $json = ConvertTo-Json -InputObject $payload -Depth 5 -Compress
         $headers = @{}
-        if (Get-Tsl3Env 'TSL3_REPORT_TOKEN') { $headers['X-Run-Token'] = Get-Tsl3Env 'TSL3_REPORT_TOKEN' }
+        # Same value as «توکن گزارش اجرای اسکریپت‌ها» (SCRIPT_RUN_TOKEN) in the panel's Settings. Anyone who can read this
+        # repo can read it: it only keeps random internet traffic out of the run stats. Rotate it in the panel and here together.
+        $reportToken = Get-Tsl3Env 'TSL3_REPORT_TOKEN' '43569f8154245e5340dab839f29d79facb5adc178aba3823ec3a2ab47bc80a29'
+        if ($reportToken) { $headers['X-Run-Token'] = $reportToken }
         $ProgressPreference = 'SilentlyContinue'
         try {
             Invoke-WebRequest -Uri $url -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($json)) -ContentType 'application/json; charset=utf-8' `

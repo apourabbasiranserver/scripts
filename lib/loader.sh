@@ -54,8 +54,10 @@ TSL3_FILES_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/files"
 TSL3_REPORT_URL="${TSL3_REPORT_URL:-https://api.techsup.ir/api/scripts/run}"
 TSL3_REPORT_LOG="${TSL3_REPORT_LOG:-true}"
 TSL3_MAIL_LOG_LINES="${TSL3_MAIL_LOG_LINES:-30}"
-TSL3_PANEL_URL="${TSL3_PANEL_URL:-http://dash.techsup.ir:3000}"
-TSL3_REPORT_TOKEN="${TSL3_REPORT_TOKEN:-}"
+TSL3_PANEL_URL="${TSL3_PANEL_URL:-https://dash.techsup.ir}"
+# Same value as «توکن گزارش اجرای اسکریپت‌ها» (SCRIPT_RUN_TOKEN) in the panel's Settings. Anyone who can read this
+# repo can read it: it only keeps random internet traffic out of the run stats. Rotate it in the panel and here together.
+TSL3_REPORT_TOKEN="${TSL3_REPORT_TOKEN:-43569f8154245e5340dab839f29d79facb5adc178aba3823ec3a2ab47bc80a29}"
 TSL3_MAIL_TO="${TSL3_MAIL_TO:-tsl3@iranserver.com}"
 TSL3_MAIL_ON="${TSL3_MAIL_ON:-all}"
 TSL3_MAIL_TIMEOUT="${TSL3_MAIL_TIMEOUT:-10}"
