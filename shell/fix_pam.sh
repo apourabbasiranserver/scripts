@@ -12,7 +12,8 @@ log_start
 # Script      : fix_pam.sh
 # Description : Comments out the '-session optional pam_systemd.so' line
 #               in every file under /etc/pam.d, and binds systemd-logind
-#               to dbus-broker via a systemd drop-in (then daemon-reload).
+#               to dbus-broker via a systemd drop-in (then daemon-reload
+#               and restart of systemd-logind).
 # Team        : Tech Support L3
 # Author      : a.pourabbas
 # Version     : 1.1.0
@@ -89,7 +90,8 @@ write_dropin() {
 
 # Function    : fix_logind_dropin
 # Description : Makes systemd-logind bound to dbus-broker through a systemd drop-in,
-#               then reloads systemd. Skipped when the drop-in is already in place.
+#               reloads systemd and restarts systemd-logind. Skipped when the
+#               drop-in is already in place.
 # Arguments   : None
 # Returns     : 0 on success or when nothing to do, 1 on error
 fix_logind_dropin() {
@@ -106,7 +108,8 @@ fix_logind_dropin() {
         write_dropin || return 1
     fi
     run_or_dry systemctl daemon-reload || return 1
-    echo_success "logind drop-in created and systemd reloaded"
+    run_or_dry systemctl restart systemd-logind.service || return 1
+    echo_success "logind drop-in created, systemd reloaded and systemd-logind restarted"
     return 0
 }
 
