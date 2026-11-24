@@ -90,8 +90,7 @@ write_dropin() {
 
 # Function    : fix_logind_dropin
 # Description : Makes systemd-logind bound to dbus-broker through a systemd drop-in,
-#               reloads systemd and restarts systemd-logind. Skipped when the
-#               drop-in is already in place.
+#               and reloads systemd. Skipped when the drop-in is already in place.
 # Arguments   : None
 # Returns     : 0 on success or when nothing to do, 1 on error
 fix_logind_dropin() {
@@ -108,14 +107,25 @@ fix_logind_dropin() {
         write_dropin || return 1
     fi
     run_or_dry systemctl daemon-reload || return 1
+    echo_success "logind drop-in created and systemd reloaded"
+    return 0
+}
+
+# Function    : restart_logind
+# Description : Restarts systemd-logind.service.
+# Arguments   : None
+# Returns     : 0 on success, 1 on error
+restart_logind() {
+    echo_info "Restarting systemd-logind.service"
     run_or_dry systemctl restart systemd-logind.service || return 1
-    echo_success "logind drop-in created, systemd reloaded and systemd-logind restarted"
+    echo_success "systemd-logind.service restarted"
     return 0
 }
 
 # Function    : main
 # Description : Comments out the active pam_systemd session line in /etc/pam.d
-#               and binds systemd-logind to dbus-broker.
+#               binds systemd-logind to dbus-broker, and always restarts
+#               systemd-logind at the end.
 # Arguments   : $@ - Script arguments
 # Returns     : Standard TSL3 exit code
 main() {
@@ -165,6 +175,11 @@ main() {
 
     fix_logind_dropin || {
         echo_error "Failed to configure the systemd-logind drop-in"
+        return "$TSL3_EXIT_ERROR"
+    }
+
+    restart_logind || {
+        echo_error "Failed to restart systemd-logind.service"
         return "$TSL3_EXIT_ERROR"
     }
     return "$TSL3_EXIT_OK"
