@@ -7,11 +7,15 @@
 #               daily SQL-only FTP backup (/sql1). The FTP port is always 21.
 #               The crons are written to backup_crons.list and the FTP target
 #               to backup.conf, both in the DirectAdmin admin data folder.
-#               It also downloads the multi server file (cluster.conf) from the
-#               repository files/ folder into the same folder, and nothing else.
+#               It also configures the DirectAdmin System Backup (sysbk.conf:
+#               FTP transfer to /SystemBackup on the same backup server, and
+#               sysbk.custom_paths with the extra paths to include), and
+#               downloads the multi server file (cluster.conf) from the
+#               repository files/ folder into the same folder. The System
+#               Backup is only configured, no cron is created for it.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.0.0
+# Version     : 1.1.0
 # Usage       : setup_directadmin_backup.sh [OPTIONS]
 # Options     : -u, --user NAME      FTP username on the backup server
 #               --password PASS      FTP password (asked silently when omitted)
@@ -20,13 +24,17 @@
 #               -h, --help           Show this help
 #               -V, --version        Show the script version
 # Requires    : root, DirectAdmin, curl, awk, sed, base64, install, mktemp,
-#               getent, cmp, grep
+#               getent, cmp, grep (lsattr and chattr are used when present)
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
 # Files       : /usr/local/directadmin/data/admin/backup_crons.list
 #               /usr/local/directadmin/data/admin/backup.conf
+#               /usr/local/directadmin/data/admin/sysbk.conf
+#               /usr/local/directadmin/data/admin/sysbk.custom_paths
 #               /usr/local/directadmin/data/admin/cluster.conf
 #               An existing different file is replaced after a timestamped
-#               backup (<file>.tsl3.bak.<epoch>) is made next to it.
+#               backup (<file>.tsl3.bak.<epoch>) is made next to it. The
+#               immutable / append-only flags of a file are removed for the
+#               write and restored afterwards.
 # ==========================================================
 
 # Set this to the script filename without the .sh suffix.
@@ -37,13 +45,15 @@ TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL
 source /dev/stdin <<< "$TSL3_LOADER_SRC"
 log_start
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 
 readonly DA_ROOT="/usr/local/directadmin"
 readonly DA_ADMIN_DIR="${DA_ROOT}/data/admin"
 readonly DA_OWNER="diradmin"
 readonly CRONS_FILE="${DA_ADMIN_DIR}/backup_crons.list"
 readonly BACKUP_CONF="${DA_ADMIN_DIR}/backup.conf"
+readonly SYSBK_CONF="${DA_ADMIN_DIR}/sysbk.conf"
+readonly SYSBK_PATHS_FILE="${DA_ADMIN_DIR}/sysbk.custom_paths"
 readonly CLUSTER_CONF="${DA_ADMIN_DIR}/cluster.conf"
 readonly CLUSTER_FILE_NAME="cluster.conf"
 readonly CALENDAR_URL="https://scripts.iranserver.com/Is_IO/API_Project/baCapChecK/CaleNdar/CaleNdar_All_Host_.json"
@@ -59,7 +69,28 @@ readonly WEEKLY_MINUTE="1"
 readonly SQL_HOUR="5"
 readonly SQL_MINUTE="1"
 
+# System Backup (sysbk.sh): the same backup server and FTP user, its own remote folder.
+readonly SYSBK_RPATH="/SystemBackup"
+readonly SYSBK_LOCAL_PATH="/usr/SysBack/R_backup/"
+readonly SYSBK_MIN_DISK="4096"
+readonly SYSBK_PRVID_FILE="/root/.ssh/id_dsa"
+# Extra paths of the System Backup (same list as update_tar_sysbk.sh, without /var/lib/mysql).
+readonly SYSBK_PATHS=(
+    "/etc/my.cnf"
+    "/etc/bind/named.conf"
+    "/etc/pure-ftpd.conf"
+    "/root/my.cnf"
+    "/etc/yum.conf"
+    "/etc/apt/sources.list"
+    "/home/mysqld_exporter/.my.cnf"
+    "/root/.my.cnf"
+    "/etc/bind"
+    "/etc/yum.repos.d"
+)
+
 readonly RE_USER='^[A-Za-z0-9._-]{1,32}$'
+# sysbk.conf is sourced by bash and its password is read by curl: these would break it.
+readonly RE_PASS_UNSAFE='["\$`]'
 readonly RE_SERVER='^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'
 # One line of cluster.conf: "<server>=<url encoded settings>", nothing else.
 readonly RE_CLUSTER_LINE='^[A-Za-z0-9.-]+=[A-Za-z0-9_=&%+/.-]+$'
@@ -98,6 +129,8 @@ Crons created (FTP port ${FTP_PORT}, all in the admin account):
   weekly 1  ${WEEKLY1_PATH}  at ${WEEKLY_HOUR}:${WEEKLY_MINUTE} on the calendar days weekly1 + weekly1__1
   weekly 2  ${WEEKLY2_PATH}  at ${WEEKLY_HOUR}:${WEEKLY_MINUTE} on the calendar days weekly2 + weekly2__1
   sql       ${SQL_PATH}      at ${SQL_HOUR}:${SQL_MINUTE} every day (databases only, dated folder)
+System Backup (config only, no cron): FTP to ${SYSBK_RPATH} on the same server,
+  extra paths in sysbk.custom_paths.
 The multi server file ${CLUSTER_FILE_NAME} is copied to ${DA_ADMIN_DIR}/.
 
 Examples:
@@ -251,6 +284,11 @@ validate_inputs() {
     # Printable ASCII only: the password is Base64 encoded and URL encoded byte by byte.
     if ! printf '%s\n' "$FTP_PASS" | LC_ALL=C grep -Eq '^[ -~]+$'; then
         echo_error "Invalid FTP password (empty or contains non printable / non ASCII characters)"
+        exit "$TSL3_EXIT_USAGE"
+    fi
+
+    if [[ "$FTP_PASS" =~ $RE_PASS_UNSAFE ]]; then
+        echo_error "The FTP password must not contain \" \\ \$ or a backtick (sysbk.conf is read by bash and curl)"
         exit "$TSL3_EXIT_USAGE"
     fi
 }
@@ -494,14 +532,87 @@ build_backup_conf() {
     } > "$dest"
 }
 
+# Function    : build_sysbk_conf
+# Description : Writes sysbk.conf (DirectAdmin System Backup): remote transfer by FTP to
+#               /SystemBackup on the backup server, the same user and password. The SCP
+#               values are filled too (unused with ftp), like the GUI does. The file is
+#               sourced by sysbk.sh, so every value is double quoted.
+# Arguments   : $1 - destination file
+# Returns     : 0 on success, 1 on failure
+build_sysbk_conf() {
+    local dest="$1"
+
+    {
+        printf 'BACKUP_PATH="%s"\t\t# Backup path relative to mount point [e.g: /home/backups]\n' "$SYSBK_LOCAL_PATH"
+        printf 'MIN_DISK="%s"\t\t# Min. amount of availible disk space required to perform backups\n' "$SYSBK_MIN_DISK"
+        printf 'USE_RTRANS="1"\t\t# Enable remote transfer of backup data [1=on,0=off]\n'
+        printf 'RTRANS_METHOD="ftp"\t\t# Transport method for remote transfer [valid methods: ftp, scp]\n'
+        printf 'DEL_AFTERTRANS="0"\t\t# Delete the local date specific backup path after remote transfer of backup [1=on,0=off]\n'
+        printf 'FTP_HOST="%s"\t\t# The host/ip of desired ftp site\n' "$FTP_SERVER"
+        printf 'FTP_PORT="%s"\t\t# Port number of the remote ftp site\n' "$FTP_PORT"
+        printf 'FTP_USER="%s"\t\t# Username for ftp transfer of backups [remote user]\n' "$FTP_USER"
+        printf 'FTP_PASS="%s"\t\t# Password for above user...\n' "$FTP_PASS"
+        printf 'FTP_RPATH="%s"\t\t# Remote path to store data, relative to remote user permissions\n' "$SYSBK_RPATH"
+        printf 'SCP_HOST="%s"\t\t# The host/ip of desired scp site\n' "$FTP_SERVER"
+        printf 'SCP_USER="%s"\t\t# Username for scp transfer of backups [remote user]\n' "$FTP_USER"
+        printf 'SCP_RPATH="%s"\t\t# Remote path to store data, relative to remote user permissions\n' "$SYSBK_RPATH"
+        printf 'PRVID_FILE="%s"\t\t# Private key file for public/private key identification (e.g: /root/.ssh/id_rsa)\n' "$SYSBK_PRVID_FILE"
+        printf 'HTTP_BK="1"\n'
+        printf 'LOGS_BK="1"\n'
+        printf 'ROOT_BK="0"\n'
+        printf 'BIND_BK="1"\n'
+        printf 'ETC_BK="1"\n'
+        printf 'WWW_BK="1"\n'
+        printf 'DA_BK="1"\n'
+        printf 'RCDB_BK="1"\n'
+    } > "$dest"
+}
+
+# Function    : build_sysbk_paths
+# Description : Writes sysbk.custom_paths (one path per line) to a file.
+# Arguments   : $1 - destination file
+# Returns     : 0 on success, 1 on failure
+build_sysbk_paths() {
+    printf '%s\n' "${SYSBK_PATHS[@]}" > "$1"
+}
+
+# Function    : get_special_attrs
+# Description : Reads the immutable and append-only flags of a file.
+# Arguments   : $1 - file
+# Returns     : prints the blocking flags (e.g. "i", "a", "ia" or nothing); 1 when
+#               lsattr is missing or its output cannot be read
+get_special_attrs() {
+    local output
+    local field
+    local flags=""
+    local flag
+
+    check_binary lsattr || return 1
+    output=$(lsattr -d -- "$1" 2>/dev/null) || return 1
+    field="${output%%[[:space:]]*}"
+    [[ -n "$field" ]] || return 1
+    for flag in i a; do
+        [[ "$field" == *"$flag"* ]] && flags+="$flag"
+    done
+    printf '%s' "$flags"
+}
+
 # Function    : install_file_if_changed
 # Description : Installs a file as diradmin:diradmin 600, keeping a timestamped
-#               backup when an existing file differs.
+#               backup when an existing file differs. Immutable / append-only flags
+#               of the old file are removed for the write and set again afterwards.
 # Arguments   : $1 - source file, $2 - destination file
 # Returns     : 0 on success, 1 on failure
 install_file_if_changed() {
     local src="$1"
     local dest="$2"
+    local flags=""
+    local rc=0
+
+    if [[ -L "$dest" ]]; then
+        echo_error "${dest} is a symbolic link; refusing to replace it"
+        return 1
+    fi
 
     if [[ -f "$dest" ]] && cmp -s "$src" "$dest"; then
         echo_info "Unchanged: ${dest}"
@@ -519,12 +630,26 @@ install_file_if_changed() {
             return 1
         fi
         echo_info "Backup of the old file kept next to ${dest}"
+
+        if check_binary lsattr; then
+            flags=$(get_special_attrs "$dest") || { echo_error "Could not read the chattr flags of ${dest}; not modifying it"; return 1; }
+            if [[ -n "$flags" ]]; then
+                echo_warning "Removing chattr flag(s) [${flags}] from ${dest} for the write"
+                chattr "-${flags}" -- "$dest" || { echo_error "Could not remove the chattr flags of ${dest}"; return 1; }
+            fi
+        fi
     fi
 
     if ! install -m 600 -o "$DA_OWNER" -g "$DA_OWNER" -- "$src" "$dest"; then
         echo_error "Could not write ${dest}"
-        return 1
+        rc=1
     fi
+
+    if [[ -n "$flags" && -e "$dest" ]]; then
+        chattr "+${flags}" -- "$dest" || { echo_error "Could not restore the chattr flags [${flags}] of ${dest}"; rc=1; }
+    fi
+
+    ((rc == 0)) || return 1
     echo_success "Wrote ${dest}"
 }
 
@@ -536,17 +661,26 @@ install_file_if_changed() {
 confirm_action() {
     local answer
     local existing
+    local removed
 
     echo_info "Host             : ${HOST_NAME}"
     echo_info "Backup server    : ${FTP_SERVER} (FTP port ${FTP_PORT}, user ${FTP_USER})"
     echo_info "Weekly 1         : ${WEEKLY1_PATH} on days ${WEEKLY1_DAYS} at ${WEEKLY_HOUR}:${WEEKLY_MINUTE}"
     echo_info "Weekly 2         : ${WEEKLY2_PATH} on days ${WEEKLY2_DAYS} at ${WEEKLY_HOUR}:${WEEKLY_MINUTE}"
     echo_info "SQL              : ${SQL_PATH} every day at ${SQL_HOUR}:${SQL_MINUTE}"
-    echo_info "Files            : ${CRONS_FILE}, ${BACKUP_CONF}, ${CLUSTER_CONF}"
+    echo_info "System Backup    : FTP to ${SYSBK_RPATH} on ${FTP_SERVER} (config only, no cron)"
+    echo_info "System Backup    : extra paths ${SYSBK_PATHS[*]}"
+    echo_info "Files            : ${CRONS_FILE}, ${BACKUP_CONF}, ${SYSBK_CONF}, ${SYSBK_PATHS_FILE}, ${CLUSTER_CONF}"
 
     if [[ -s "$CRONS_FILE" ]]; then
         existing=$(grep -c . "$CRONS_FILE")
         echo_warning "${CRONS_FILE} has ${existing} cron(s) now: it is replaced by these 3 (old file is backed up)"
+    fi
+    if [[ -f "$SYSBK_PATHS_FILE" ]]; then
+        removed=$(printf '%s\n' "${SYSBK_PATHS[@]}" | grep -vxFf - "$SYSBK_PATHS_FILE" | grep -v '^[[:space:]]*$')
+        if [[ -n "$removed" ]]; then
+            echo_warning "These entries of ${SYSBK_PATHS_FILE} are not in the new list and will be removed: ${removed//$'\n'/ }"
+        fi
     fi
 
     if [[ "$ASSUME_YES" == "true" || "$TSL3_DRY_RUN" == "true" ]]; then
@@ -562,18 +696,25 @@ confirm_action() {
 }
 
 # Function    : write_all
-# Description : Builds and installs backup_crons.list, backup.conf and cluster.conf.
+# Description : Builds and installs backup_crons.list, backup.conf, sysbk.conf,
+#               sysbk.custom_paths and cluster.conf.
 # Arguments   : none
 # Returns     : 0 on success, 1 on failure
 write_all() {
     local crons_tmp="${WORK_DIR}/backup_crons.list"
     local conf_tmp="${WORK_DIR}/backup.conf"
+    local sysbk_tmp="${WORK_DIR}/sysbk.conf"
+    local paths_tmp="${WORK_DIR}/sysbk.custom_paths"
 
     build_crons_file "$crons_tmp" || { echo_error "Could not build the cron list"; return 1; }
     build_backup_conf "$conf_tmp" || { echo_error "Could not build backup.conf"; return 1; }
+    build_sysbk_conf "$sysbk_tmp" || { echo_error "Could not build sysbk.conf"; return 1; }
+    build_sysbk_paths "$paths_tmp" || { echo_error "Could not build sysbk.custom_paths"; return 1; }
 
     install_file_if_changed "$crons_tmp" "$CRONS_FILE" || return 1
     install_file_if_changed "$conf_tmp" "$BACKUP_CONF" || return 1
+    install_file_if_changed "$sysbk_tmp" "$SYSBK_CONF" || return 1
+    install_file_if_changed "$paths_tmp" "$SYSBK_PATHS_FILE" || return 1
     install_file_if_changed "${WORK_DIR}/${CLUSTER_FILE_NAME}" "$CLUSTER_CONF" || return 1
 }
 
@@ -617,7 +758,8 @@ main() {
     fi
     cleanup_tmp
 
-    echo_success "DirectAdmin backup crons are set for ${HOST_NAME}; they show up in Admin Backup/Transfer > Backup Crons"
+    echo_success "DirectAdmin backup crons and System Backup are set for ${HOST_NAME}"
+    echo_info "System Backup has no cron here: run it with ${DA_ROOT}/shared/sysbk.sh -q or schedule it in DirectAdmin"
     exit "$TSL3_EXIT_OK"
 }
 
