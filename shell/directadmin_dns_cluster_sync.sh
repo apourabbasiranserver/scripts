@@ -10,39 +10,45 @@ log_start
 
 # ==========================================================
 # Script      : directadmin_dns_cluster_sync.sh
-# Description : Adds a temporary TXT record to each DirectAdmin DNS zone and
-#               deletes it to trigger DNS cluster synchronization.
+# Description : Adds temporary TXT records to DirectAdmin DNS zones, then
+#               removes the exact records in a separate invocation.
 # Team        : Tech Support L3
 # Author      : Amir
-# Version     : 1.0.0
-# Usage       : directadmin_dns_cluster_sync.sh -f FILE [--dry-run] [--yes] [--delay SECONDS] [--verify --ns NS] [-v] [-h] [-V]
-# Options     : -f FILE       Input file containing one domain per line (required)
-#               --dry-run     Show planned changes without calling the API
-#               --yes         Skip the interactive confirmation
-#               --delay N     Seconds to wait between adding and deleting records (default: 1)
+# Version     : 1.1.0
+# Usage       : directadmin_dns_cluster_sync.sh -f FILE --add|--delete [OPTIONS]
+# Options     : -f FILE       Domain list (required)
+#               --add         Add one unique TXT record per domain and save a manifest
+#               --delete      Delete only records previously saved in the manifest
+#               --manifest    Manifest path (default: /var/lib/tsl3/directadmin_dns_cluster_sync/manifest.tsv)
+#               --dry-run     Show planned operations without changing DNS or manifest
+#               --yes         Skip interactive confirmation
 #               --verify      Query the domain SOA on the nameserver specified by --ns
 #               --ns NS       Nameserver hostname or IP used with --verify
 #               -v            Enable verbose trace logging
 #               -h, --help    Show this help
 #               -V, --version Show the script version
-# Requires    : DirectAdmin, curl, root, /etc/virtual/domainowners; dig when --verify is used
-# Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
+# Requires    : DirectAdmin, curl, awk, stat, base64, flock, mktemp, mv, rm, date;
+#               /etc/virtual/domainowners; dig when --verify is used
+# Exit codes  : 0 OK, 1 operation error, 2 usage, 3 dependency, 4 permission
 # ==========================================================
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 DEFAULT_KEY_FILE="/root/.tsl3_da_key"
+DEFAULT_MANIFEST="/var/lib/tsl3/directadmin_dns_cluster_sync/manifest.tsv"
 DA_API_URL="https://127.0.0.1:2222/CMD_API_DNS_CONTROL"
 DA_ADMIN_USER="admin"
 DOMAIN_OWNERS_FILE="/etc/virtual/domainowners"
 INPUT_FILE=""
-KEY_FILE="$DEFAULT_KEY_FILE"
-DELAY_SECONDS=1
+MANIFEST_FILE="$DEFAULT_MANIFEST"
+MODE=""
 VERIFY_ENABLED=false
 VERIFY_NS=""
 CONFIRM_ENABLED=false
 VERBOSE_ENABLED=false
 DOMAIN_REGEX='^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9][a-zA-Z0-9-]{0,61}[a-zA-Z0-9]$'
 NS_REGEX='^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$'
+DOMAINS=()
+LOCK_FD=9
 
 # Function    : show_help
 # Description : Prints usage information and supported options.
@@ -50,21 +56,26 @@ NS_REGEX='^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-
 # Returns     : 0
 show_help() {
     cat <<'HELP'
-Usage: directadmin_dns_cluster_sync.sh -f FILE [OPTIONS]
+Usage: directadmin_dns_cluster_sync.sh -f FILE --add|--delete [OPTIONS]
+
+Modes (choose exactly one):
+  --add         Add one unique TXT record per domain and save it in the manifest
+  --delete      Delete only records previously saved in the manifest
 
 Options:
   -f FILE       Input file with one domain per line (required)
-  --dry-run     Show planned changes without calling the DirectAdmin API
+  --manifest    Manifest path (default: /var/lib/tsl3/directadmin_dns_cluster_sync/manifest.tsv)
+  --dry-run     Show planned operations without changing DNS or manifest
   --yes         Skip the interactive confirmation
-  --delay N     Seconds to wait between adding and deleting records (default: 1)
   --verify      Query the domain SOA on the nameserver specified by --ns
   --ns NS       Nameserver hostname or IP used with --verify
   -v            Enable verbose trace logging
   -h, --help    Show this help
   -V, --version Show the script version
 
-The API is contacted only over HTTPS on 127.0.0.1:2222. The admin Login Key is read
-from /root/.tsl3_da_key, which must be owned by root and have mode 600.
+Run --add first, wait for DNS cluster synchronization, then run --delete.
+The Login Key is read from /root/.tsl3_da_key (root-owned, mode 600).
+The manifest stores pending TXT records so a later --delete can remove the exact records.
 HELP
 }
 
@@ -80,6 +91,16 @@ parse_arguments() {
                 INPUT_FILE="$2"
                 shift 2
                 ;;
+            --add|--delete)
+                [[ -z "$MODE" ]] || { echo_error "Choose only one operation: --add or --delete."; return "$TSL3_EXIT_USAGE"; }
+                MODE="${1#--}"
+                shift
+                ;;
+            --manifest)
+                (($# >= 2)) || { echo_error "Option --manifest requires a file path."; return "$TSL3_EXIT_USAGE"; }
+                MANIFEST_FILE="$2"
+                shift 2
+                ;;
             --dry-run)
                 TSL3_DRY_RUN=true
                 shift
@@ -87,12 +108,6 @@ parse_arguments() {
             --yes)
                 CONFIRM_ENABLED=true
                 shift
-                ;;
-            --delay)
-                (($# >= 2)) || { echo_error "Option --delay requires a value."; return "$TSL3_EXIT_USAGE"; }
-                [[ "$2" =~ ^[0-9]+$ ]] || { echo_error "Delay must be a non-negative integer."; return "$TSL3_EXIT_USAGE"; }
-                DELAY_SECONDS="$2"
-                shift 2
                 ;;
             --verify)
                 VERIFY_ENABLED=true
@@ -125,18 +140,63 @@ parse_arguments() {
                 ;;
         esac
     done
+
+    [[ -n "$MODE" ]] || { echo_error "Choose --add or --delete."; return "$TSL3_EXIT_USAGE"; }
+    [[ -n "$INPUT_FILE" ]] || { echo_error "Option -f is required."; return "$TSL3_EXIT_USAGE"; }
     return 0
 }
 
+# Function    : load_domains
+# Description : Validates and loads unique domain names from the input file.
+# Arguments   : None
+# Returns     : 0 when at least one valid domain exists; 1 otherwise
+load_domains() {
+    local domain line_number=0 invalid_count=0
+    while IFS= read -r domain || [[ -n "$domain" ]]; do
+        line_number=$((line_number + 1))
+        domain="${domain%$'\r'}"
+        [[ -z "$domain" || "$domain" == \#* ]] && continue
+        if [[ ${#domain} -gt 253 || ! "$domain" =~ $DOMAIN_REGEX ]]; then
+            echo_error "Invalid domain at input line ${line_number}; skipping."
+            invalid_count=$((invalid_count + 1))
+            continue
+        fi
+        if ! domain_in_list "$domain"; then
+            DOMAINS+=("$domain")
+        fi
+    done < "$INPUT_FILE"
+
+    if ((${#DOMAINS[@]} == 0)); then
+        echo_error "The input file contains no valid domain entries."
+        return 1
+    fi
+    if ((invalid_count > 0)); then
+        echo_warning "${invalid_count} invalid input line(s) will be skipped."
+    fi
+    return 0
+}
+
+# Function    : domain_in_list
+# Description : Checks whether a domain is in the validated input array.
+# Arguments   : $1 - domain name
+# Returns     : 0 when found, 1 otherwise
+domain_in_list() {
+    local item
+    for item in "${DOMAINS[@]}"; do
+        [[ "$item" == "$1" ]] && return 0
+    done
+    return 1
+}
+
 # Function    : validate_configuration
-# Description : Checks privileges, dependencies, input files, API key permissions and option combinations.
+# Description : Checks privileges, dependencies, input files, API key and manifest paths.
 # Arguments   : None
 # Returns     : 0 on success, standard TSL3 error code on failure
 validate_configuration() {
     require_root || return "$TSL3_EXIT_PERMISSION"
 
     local required_binary
-    for required_binary in curl awk stat base64; do
+    for required_binary in curl awk stat base64 flock mktemp mv rm date dirname install cat chmod chown; do
         check_binary "$required_binary" || { echo_error "Required binary not found: ${required_binary}"; return "$TSL3_EXIT_DEPENDENCY"; }
     done
     if [[ "$VERIFY_ENABLED" == "true" ]]; then
@@ -150,24 +210,46 @@ validate_configuration() {
         return "$TSL3_EXIT_USAGE"
     fi
 
-    [[ -n "$INPUT_FILE" ]] || { echo_error "Option -f is required."; return "$TSL3_EXIT_USAGE"; }
     [[ "$INPUT_FILE" != *"/../"* && "$INPUT_FILE" != "../"* && "$INPUT_FILE" != */.. && "$INPUT_FILE" != *$'\n'* ]] || {
         echo_error "Input file path contains an invalid traversal sequence."
         return "$TSL3_EXIT_USAGE"
     }
     [[ -f "$INPUT_FILE" && -r "$INPUT_FILE" ]] || { echo_error "Input file is missing or unreadable."; return "$TSL3_EXIT_DEPENDENCY"; }
     [[ -r "$DOMAIN_OWNERS_FILE" ]] || { echo_error "Domain ownership file is missing or unreadable."; return "$TSL3_EXIT_DEPENDENCY"; }
-    [[ -f "$KEY_FILE" && -r "$KEY_FILE" ]] || { echo_error "Login Key file is missing or unreadable: $KEY_FILE"; return "$TSL3_EXIT_DEPENDENCY"; }
+    [[ -f "$DEFAULT_KEY_FILE" && -r "$DEFAULT_KEY_FILE" ]] || { echo_error "Login Key file is missing or unreadable: $DEFAULT_KEY_FILE"; return "$TSL3_EXIT_DEPENDENCY"; }
 
-    local key_mode key_owner
-    key_mode="$(stat -c '%a' "$KEY_FILE" 2>/dev/null)" || { echo_error "Unable to inspect Login Key file permissions."; return "$TSL3_EXIT_ERROR"; }
-    key_owner="$(stat -c '%u' "$KEY_FILE" 2>/dev/null)" || { echo_error "Unable to inspect Login Key file ownership."; return "$TSL3_EXIT_ERROR"; }
+    local key_mode key_owner manifest_dir
+    key_mode="$(stat -c '%a' "$DEFAULT_KEY_FILE" 2>/dev/null)" || { echo_error "Unable to inspect Login Key file permissions."; return "$TSL3_EXIT_ERROR"; }
+    key_owner="$(stat -c '%u' "$DEFAULT_KEY_FILE" 2>/dev/null)" || { echo_error "Unable to inspect Login Key file ownership."; return "$TSL3_EXIT_ERROR"; }
     [[ "$key_mode" == "600" && "$key_owner" == "0" ]] || {
         echo_error "Login Key file must be owned by root and have mode 600."
         return "$TSL3_EXIT_PERMISSION"
     }
 
     [[ -d /usr/local/directadmin ]] || { echo_error "DirectAdmin installation was not detected."; return "$TSL3_EXIT_ERROR"; }
+    [[ "$MANIFEST_FILE" == /* && "$MANIFEST_FILE" != *$'\n'* ]] || { echo_error "Manifest path must be an absolute path without newlines."; return "$TSL3_EXIT_USAGE"; }
+    manifest_dir="$(dirname "$MANIFEST_FILE")"
+    if [[ "$TSL3_DRY_RUN" != "true" ]]; then
+        run_or_dry install -d -o root -g root -m 700 "$manifest_dir" || return "$TSL3_EXIT_ERROR"
+        exec {LOCK_FD}>"${MANIFEST_FILE}.lock" || { echo_error "Unable to open manifest lock file."; return "$TSL3_EXIT_ERROR"; }
+        flock -n "$LOCK_FD" || { echo_error "Another script instance is using this manifest."; return "$TSL3_EXIT_ERROR"; }
+        if [[ ! -e "$MANIFEST_FILE" ]]; then
+            run_or_dry install -o root -g root -m 600 /dev/null "$MANIFEST_FILE" || return "$TSL3_EXIT_ERROR"
+        fi
+    fi
+    if [[ -e "$MANIFEST_FILE" ]]; then
+        [[ -f "$MANIFEST_FILE" && -r "$MANIFEST_FILE" ]] || { echo_error "Manifest is not a readable regular file."; return "$TSL3_EXIT_PERMISSION"; }
+        local manifest_mode manifest_owner
+        manifest_mode="$(stat -c '%a' "$MANIFEST_FILE" 2>/dev/null)" || return "$TSL3_EXIT_ERROR"
+        manifest_owner="$(stat -c '%u' "$MANIFEST_FILE" 2>/dev/null)" || return "$TSL3_EXIT_ERROR"
+        [[ "$manifest_mode" == "600" && "$manifest_owner" == "0" ]] || {
+            echo_error "Manifest must be owned by root and have mode 600."
+            return "$TSL3_EXIT_PERMISSION"
+        }
+    elif [[ "$MODE" == "delete" ]]; then
+        echo_error "Manifest does not exist: ${MANIFEST_FILE}"
+        return "$TSL3_EXIT_DEPENDENCY"
+    fi
     return 0
 }
 
@@ -183,18 +265,17 @@ get_domain_owner() {
 }
 
 # Function    : api_request
-# Description : Sends a form-encoded API request using a temporary process-substitution curl config for authentication.
+# Description : Sends a form-encoded API request using a private curl config for authentication.
 # Arguments   : $1 - owner, remaining arguments - form fields
 # Returns     : Prints the API response; returns 1 on transport failure
 api_request() {
     local owner="$1" api_key auth_header response
     shift
-    api_key="$(< "$KEY_FILE")"
+    api_key="$(< "$DEFAULT_KEY_FILE")"
     [[ -n "$api_key" && "$api_key" != *$'\n'* ]] || { echo_error "Login Key file is empty or contains multiple lines."; return 1; }
     auth_header="$(printf '%s|%s:%s' "$DA_ADMIN_USER" "$owner" "$api_key" | base64 -w 0)"
     unset api_key
 
-    # The credential is passed to curl through a private pipe, not in curl's command-line arguments.
     if ! response="$(curl --silent --show-error --fail --insecure --proto '=https' \
         --connect-timeout 5 --max-time 20 --max-redirs 0 \
         --config <(printf 'header = "Authorization: Basic %s"\n' "$auth_header") \
@@ -212,9 +293,9 @@ api_request() {
 # Arguments   : $1 - response body, $2 - strict deletion check (true or false)
 # Returns     : 0 when the API reports success, otherwise 1
 api_response_ok() {
-    local response="$1" strict_delete="${2:-false}"
+    local response="$1" strict_delete="${2:-false}" response_lower
     [[ "$response" =~ (^|\&)error=0(\&|$) ]] || return 1
-    local response_lower="${response,,}"
+    response_lower="${response,,}"
     response_lower="${response_lower//+/ }"
     if [[ "$strict_delete" == "true" && "$response_lower" =~ (did.not.exist|does.not.exist|not.found|no.matching) ]]; then
         return 1
@@ -223,7 +304,7 @@ api_response_ok() {
 }
 
 # Function    : verify_soa
-# Description : Queries the configured nameserver for the domain SOA after the API changes.
+# Description : Queries the configured nameserver for the domain SOA.
 # Arguments   : $1 - domain name
 # Returns     : 0 when an SOA answer is received, otherwise 1
 verify_soa() {
@@ -233,27 +314,86 @@ verify_soa() {
     echo_trace "SOA response from ${VERIFY_NS} for ${domain}: ${soa}"
 }
 
-# Function    : process_domain
-# Description : Adds a unique temporary TXT record, waits, deletes it and optionally verifies the SOA.
+# Function    : manifest_append
+# Description : Atomically appends a successfully created TXT record to the manifest.
+# Arguments   : $1 - domain, $2 - owner, $3 - record name, $4 - record value
+# Returns     : 0 on success, 1 otherwise
+manifest_append_impl() {
+    local line temp_file
+    line="$1"$'\t'"$2"$'\t'"$3"$'\t'"$4"
+    temp_file="$(mktemp "${MANIFEST_FILE}.tmp.XXXXXX")" || return 1
+    if ! cat -- "$MANIFEST_FILE" > "$temp_file" || ! printf '%s\n' "$line" >> "$temp_file"; then
+        rm -f -- "$temp_file"
+        return 1
+    fi
+    chmod 600 "$temp_file" && chown root:root "$temp_file" && mv -f -- "$temp_file" "$MANIFEST_FILE"
+}
+
+# Function    : manifest_append
+# Description : Routes the manifest update through the TSL3 dry-run wrapper.
+# Arguments   : $1 - domain, $2 - owner, $3 - record name, $4 - record value
+# Returns     : 0 on success, 1 otherwise
+manifest_append() {
+    run_or_dry manifest_append_impl "$@"
+}
+
+# Function    : manifest_remove_line
+# Description : Atomically removes one exact manifest entry after confirmed deletion.
+# Arguments   : $1 - exact manifest line
+# Returns     : 0 on success, 1 otherwise
+manifest_remove_line_impl() {
+    local target="$1" temp_file line
+    temp_file="$(mktemp "${MANIFEST_FILE}.tmp.XXXXXX")" || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" == "$target" ]] || printf '%s\n' "$line" >> "$temp_file"
+    done < "$MANIFEST_FILE"
+    if ! chmod 600 "$temp_file" || ! chown root:root "$temp_file" || ! mv -f -- "$temp_file" "$MANIFEST_FILE"; then
+        rm -f -- "$temp_file"
+        return 1
+    fi
+}
+
+# Function    : manifest_remove_line
+# Description : Routes manifest cleanup through the TSL3 dry-run wrapper.
+# Arguments   : $1 - exact manifest line
+# Returns     : 0 on success, 1 otherwise
+manifest_remove_line() {
+    run_or_dry manifest_remove_line_impl "$@"
+}
+
+# Function    : manifest_has_domain
+# Description : Checks whether a pending TXT record already exists for a domain.
 # Arguments   : $1 - domain name
-# Returns     : 0 on success, 1 on any domain-level failure
-process_domain() {
-    local domain="$1" owner record_name record_value add_response delete_response
+# Returns     : 0 when a record exists, 1 otherwise
+manifest_has_domain() {
+    [[ -f "$MANIFEST_FILE" ]] || return 1
+    awk -F '\t' -v target="$1" '$1 == target { found=1 } END { exit !found }' "$MANIFEST_FILE"
+}
+
+# Function    : add_domain
+# Description : Adds one unique TXT record and persists its details immediately.
+# Arguments   : $1 - domain name
+# Returns     : 0 on success, 1 on failure
+add_domain() {
+    local domain="$1" owner record_name record_value response
     if ! owner="$(get_domain_owner "$domain")"; then
         echo_error "No unique valid DirectAdmin owner found for ${domain}."
+        return 1
+    fi
+    if manifest_has_domain "$domain"; then
+        echo_warning "A pending TXT record is already tracked for ${domain}; skipping add."
         return 1
     fi
 
     record_name="tsl3-sync-${RANDOM}${RANDOM}-$(date +%s)"
     record_value="tsl3-sync-${RANDOM}-${RANDOM}-$(date +%s)"
-    echo_info "Processing ${domain} (owner: ${owner})."
-
+    echo_info "Adding TXT record for ${domain} (owner: ${owner})."
     if [[ "$TSL3_DRY_RUN" == "true" ]]; then
-        echo_notice "[DRY-RUN] Would add TXT ${record_name}=${record_value}, wait ${DELAY_SECONDS}s, then delete it for ${domain}."
+        echo_notice "[DRY-RUN] Would add TXT ${record_name}.${domain} = ${record_value}."
         return 0
     fi
 
-    if ! add_response="$(api_request "$owner" \
+    if ! response="$(run_or_dry api_request "$owner" \
         --data-urlencode "domain=${domain}" \
         --data-urlencode "action=add" \
         --data-urlencode "type=TXT" \
@@ -262,30 +402,60 @@ process_domain() {
         --data-urlencode "add=Add")"; then
         return 1
     fi
-    if ! api_response_ok "$add_response"; then
+    if ! api_response_ok "$response"; then
         echo_error "DirectAdmin rejected the TXT add request for ${domain}."
-        echo_log_only "Add API response for ${domain}: ${add_response}"
+        echo_log_only "Add API response for ${domain}: ${response}"
         return 1
     fi
-    echo_success "Temporary TXT record added for ${domain}."
 
-    sleep "$DELAY_SECONDS"
-    if ! delete_response="$(api_request "$owner" \
+    if ! manifest_append "$domain" "$owner" "$record_name" "$record_value"; then
+        echo_error "TXT was added but manifest update failed for ${domain}."
+        echo_log_only "Untracked TXT record requires manual cleanup: domain=${domain}, name=${record_name}, value=${record_value}"
+        return 1
+    fi
+    echo_success "TXT record added and saved to manifest for ${domain}."
+    return 0
+}
+
+# Function    : delete_domain_record
+# Description : Deletes one tracked TXT record and removes it from the manifest only after confirmation.
+# Arguments   : $1 - manifest line
+# Returns     : 0 on success, 1 on failure
+delete_domain_record() {
+    local line="$1" domain owner record_name record_value response
+    IFS=$'\t' read -r domain owner record_name record_value <<< "$line"
+    if [[ ! "$domain" =~ $DOMAIN_REGEX || ! "$owner" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,30}$ || ! "$record_name" =~ ^tsl3-sync-[a-zA-Z0-9-]+$ || ! "$record_value" =~ ^tsl3-sync-[a-zA-Z0-9-]+$ ]]; then
+        echo_error "Invalid manifest entry; leaving it untouched."
+        echo_log_only "Invalid manifest line: ${line}"
+        return 1
+    fi
+    if ! domain_in_list "$domain"; then
+        return 2
+    fi
+
+    echo_info "Deleting tracked TXT record for ${domain} (owner: ${owner})."
+    if [[ "$TSL3_DRY_RUN" == "true" ]]; then
+        echo_notice "[DRY-RUN] Would delete TXT ${record_name}.${domain} = ${record_value}."
+        return 0
+    fi
+    if ! response="$(run_or_dry api_request "$owner" \
         --data-urlencode "domain=${domain}" \
         --data-urlencode "action=select" \
         --data-urlencode "txtrecs0=name=${record_name}&value=${record_value}" \
         --data-urlencode "delete=Delete Selected")"; then
-        echo_error "Delete request failed; leftover TXT record: ${record_name}.${domain} = ${record_value}"
-        echo_log_only "Leftover TXT record for manual cleanup: domain=${domain}, name=${record_name}, value=${record_value}"
+        echo_error "Delete request failed; tracked TXT remains in manifest for ${domain}."
         return 1
     fi
-    if ! api_response_ok "$delete_response" true; then
-        echo_error "TXT deletion was not confirmed; leftover TXT record: ${record_name}.${domain} = ${record_value}"
-        echo_log_only "Leftover TXT record for manual cleanup: domain=${domain}, name=${record_name}, value=${record_value}; response=${delete_response}"
+    if ! api_response_ok "$response" true; then
+        echo_error "TXT deletion was not confirmed; manifest entry retained for ${domain}."
+        echo_log_only "Delete API response for ${domain}: ${response}"
         return 1
     fi
-    echo_success "Temporary TXT record deleted for ${domain}."
-
+    if ! manifest_remove_line "$line"; then
+        echo_error "TXT was deleted but manifest cleanup failed for ${domain}."
+        return 1
+    fi
+    echo_success "Tracked TXT record deleted for ${domain}."
     if [[ "$VERIFY_ENABLED" == "true" ]]; then
         if verify_soa "$domain"; then
             echo_success "SOA query succeeded for ${domain} on ${VERIFY_NS}."
@@ -297,53 +467,88 @@ process_domain() {
     return 0
 }
 
+# Function    : process_add
+# Description : Adds one tracked TXT record for each validated domain.
+# Arguments   : None
+# Returns     : 0 when all domains succeed, 1 otherwise
+process_add() {
+    local domain processed=0 failed=0
+    for domain in "${DOMAINS[@]}"; do
+        if add_domain "$domain"; then
+            processed=$((processed + 1))
+        else
+            failed=$((failed + 1))
+        fi
+    done
+    echo_info "Add phase finished: ${processed} successful, ${failed} failed or skipped."
+    ((failed == 0))
+}
+
+# Function    : process_delete
+# Description : Deletes tracked records for domains selected by the input file.
+# Arguments   : None
+# Returns     : 0 when all selected records succeed, 1 otherwise
+process_delete() {
+    local line domain processed=0 failed=0 selected=0 rc
+    local -a manifest_lines=()
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" ]] && continue
+        manifest_lines+=("$line")
+    done < "$MANIFEST_FILE"
+
+    for line in "${manifest_lines[@]}"; do
+        domain="${line%%$'\t'*}"
+        domain_in_list "$domain" || continue
+        selected=$((selected + 1))
+        if delete_domain_record "$line"; then
+            processed=$((processed + 1))
+        else
+            rc=$?
+            if ((rc != 2)); then
+                failed=$((failed + 1))
+            fi
+        fi
+    done
+    if ((selected == 0)); then
+        echo_warning "No pending manifest records matched the input domains."
+    fi
+    echo_info "Delete phase finished: ${processed} successful, ${failed} failed."
+    ((failed == 0))
+}
+
 # Function    : main
-# Description : Coordinates argument parsing, validation, confirmation and domain processing.
+# Description : Coordinates argument parsing, validation, locking and the selected operation.
 # Arguments   : $@ - command-line arguments
 # Returns     : Standard TSL3 exit code
 main() {
-    local rc=0 domain line_number=0 processed=0 failed=0 valid_domains=0 answer
+    local answer rc
     parse_arguments "$@" || return $?
     echo_info "Version ${SCRIPT_VERSION}"
     [[ "$VERBOSE_ENABLED" == "true" ]] && echo_trace "Verbose logging enabled."
 
     validate_configuration || return $?
+    load_domains || return "$TSL3_EXIT_ERROR"
 
     if [[ "$TSL3_DRY_RUN" != "true" && "$CONFIRM_ENABLED" != "true" ]]; then
         if [[ ! -t 0 ]]; then
             echo_error "Non-interactive execution requires --yes (or use --dry-run)."
             return "$TSL3_EXIT_USAGE"
         fi
-        echo_warning "This will add and delete temporary TXT records for every valid domain in ${INPUT_FILE}."
+        echo_warning "This will run the ${MODE} operation for ${#DOMAINS[@]} domain(s)."
         echo_warning "Continue? Enter y to proceed; any other response cancels."
         read -r answer
         [[ "$answer" =~ ^[Yy]$ ]] || { echo_notice "Operation cancelled by user."; return "$TSL3_EXIT_OK"; }
     fi
 
-    while IFS= read -r domain || [[ -n "$domain" ]]; do
-        line_number=$((line_number + 1))
-        domain="${domain%$'\r'}"
-        [[ -z "$domain" || "$domain" == \#* ]] && continue
-        if [[ ${#domain} -gt 253 || ! "$domain" =~ $DOMAIN_REGEX ]]; then
-            echo_error "Invalid domain at input line ${line_number}; skipping."
-            failed=$((failed + 1))
-            continue
-        fi
-        valid_domains=$((valid_domains + 1))
-        if process_domain "$domain"; then
-            processed=$((processed + 1))
-        else
-            failed=$((failed + 1))
-        fi
-    done < "$INPUT_FILE"
-
-    if ((valid_domains == 0)); then
-        echo_error "The input file contains no valid domain entries."
-        return "$TSL3_EXIT_ERROR"
+    if [[ "$MODE" == "add" ]]; then
+        process_add
+        rc=$?
+    else
+        process_delete
+        rc=$?
     fi
-    echo_info "Finished: ${processed} processed, ${failed} failed."
-    ((failed == 0)) || rc="$TSL3_EXIT_ERROR"
-    return "$rc"
+    ((rc == 0)) || return "$TSL3_EXIT_ERROR"
+    return "$TSL3_EXIT_OK"
 }
 
 main "$@"
