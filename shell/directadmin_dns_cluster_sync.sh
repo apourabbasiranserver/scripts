@@ -13,7 +13,7 @@ log_start
 # Description : Adds temporary TXT records directly to BIND zone files under
 #               /var/named and removes only records tracked in its manifest.
 # Team        : Tech Support L3
-# Author      : Amir
+# Author      : Ar.hosseini
 # Version     : 2.0.0
 # Usage       : directadmin_dns_cluster_sync.sh [OPTIONS] --add|--delete
 # Options     : -f FILE       Optional domain list; default is all *.db zones
