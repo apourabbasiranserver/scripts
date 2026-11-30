@@ -9,9 +9,9 @@
 #
 #                 plesk_license.ps1  -> plesk_license.prom
 #                     plesk_license_invalid, plesk_license_expired,
-#                     plesk_version_info, plesk_license_info
+#                     plesk_version_info (Plesk version and Windows build), plesk_license_info
 #                 plesk_accounts.ps1 -> plesk_accounts.prom
-#                     plesk_customers_total (admin not included),
+#                     plesk_subscriptions_total,
 #                     plesk_customers_suspended_total,
 #                     plesk_subscriptions_suspended_total, plesk_resellers_total,
 #                     plesk_accounts_scrape_success,
@@ -185,6 +185,17 @@ $ver = Invoke-Plesk -Arguments @('version')
 $version = Get-KeyValue -Lines $ver.Lines -Pattern 'Product version'
 if (-not $version) { $version = 'unknown' }
 
+# Windows version and build, as shown by winver (CurrentBuild.UBR)
+$winProduct = ''; $winDisplay = ''; $winBuild = ''
+try {
+    $win = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+    $winProduct = [string]$win.ProductName
+    $winDisplay = [string]$win.DisplayVersion
+    if (-not $winDisplay) { $winDisplay = [string]$win.ReleaseId }
+    $winBuild = "$($win.CurrentBuild).$($win.UBR)"
+} catch { }
+Write-Host "windows: $winProduct $winDisplay build $winBuild"
+
 # "keyinfo.exe" is what works on the Plesk servers this was written for; "keyinfo" is the documented name
 $key = Invoke-Plesk -Arguments @('bin', 'keyinfo.exe', '--list')
 if ($key.Exit -ne 0) { $key = Invoke-Plesk -Arguments @('bin', 'keyinfo', '--list') }
@@ -215,9 +226,9 @@ $lines += "plesk_license_invalid $invalid"
 $lines += '# HELP plesk_license_expired 1 if the Plesk license is expired or its expiry date cannot be read'
 $lines += '# TYPE plesk_license_expired gauge'
 $lines += "plesk_license_expired $expired"
-$lines += '# HELP plesk_version_info Plesk product version'
+$lines += '# HELP plesk_version_info Plesk product version and Windows version and build'
 $lines += '# TYPE plesk_version_info gauge'
-$lines += ('plesk_version_info{{version="{0}"}} 1' -f (Get-LabelValue $version))
+$lines += ('plesk_version_info{{version="{0}",windows_product="{1}",windows_display_version="{2}",windows_build="{3}"}} 1' -f (Get-LabelValue $version), (Get-LabelValue $winProduct), (Get-LabelValue $winDisplay), (Get-LabelValue $winBuild))
 $lines += '# HELP plesk_license_info Plesk license details'
 $lines += '# TYPE plesk_license_info gauge'
 $lines += ('plesk_license_info{{edition="{0}",license_id="{1}",update_date="{2}",expire_date="{3}"}} 1' -f (Get-LabelValue $edition), (Get-LabelValue $license_id), (Get-LabelValue $update_date), (Get-LabelValue $expire_date))
@@ -302,15 +313,8 @@ function Get-DbCount {
     return $n
 }
 
-# Customers come from the database (admin is not a customer). The CLI list is only a fallback and also lists 'admin'.
-$customers = Get-DbCount 'customers' "SELECT COUNT(*) FROM clients WHERE type='client'"
-if ($null -eq $customers) {
-    $r = Invoke-Plesk -Arguments @('bin', 'customer', '--list')
-    if ($r.Exit -eq 0) {
-        $customers = @($r.Out | Where-Object { $_.Trim() -ne '' -and $_.Trim() -ne 'admin' }).Count
-        Write-Host "customers : $customers (CLI fallback)"
-    }
-}
+# Subscriptions are the top-level rows of the domains table (webspace_id=0)
+$subs = Get-DbCount 'subscriptions' 'SELECT COUNT(*) FROM domains WHERE webspace_id=0'
 
 # "plesk bin reseller --list" is not supported on every Plesk version, so the database is used
 $resellers = Get-DbCount 'resellers' "SELECT COUNT(*) FROM clients WHERE type='reseller'"
@@ -319,16 +323,16 @@ $resellers = Get-DbCount 'resellers' "SELECT COUNT(*) FROM clients WHERE type='r
 $suspSubs = Get-DbCount 'suspended subscriptions' 'SELECT COUNT(*) FROM domains WHERE webspace_id=0 AND status<>0'
 $suspCust = Get-DbCount 'suspended customers' "SELECT COUNT(DISTINCT d.cl_id) FROM domains d JOIN clients c ON c.id=d.cl_id WHERE d.webspace_id=0 AND d.status<>0 AND c.type='client'"
 
-$success = [int]($null -ne $customers -and $null -ne $resellers -and $null -ne $suspSubs -and $null -ne $suspCust)
+$success = [int]($null -ne $subs -and $null -ne $resellers -and $null -ne $suspSubs -and $null -ne $suspCust)
 $epoch = New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
 $now = [int64]([DateTime]::UtcNow - $epoch).TotalSeconds
 
 # A count that could not be read is left out, so Grafana shows "no data" instead of a false 0
 $lines = @()
-if ($null -ne $customers) {
-    $lines += '# HELP plesk_customers_total Number of Plesk customers (users), admin not included'
-    $lines += '# TYPE plesk_customers_total gauge'
-    $lines += "plesk_customers_total $customers"
+if ($null -ne $subs) {
+    $lines += '# HELP plesk_subscriptions_total Number of Plesk subscriptions'
+    $lines += '# TYPE plesk_subscriptions_total gauge'
+    $lines += "plesk_subscriptions_total $subs"
 }
 if ($null -ne $suspCust) {
     $lines += '# HELP plesk_customers_suspended_total Number of customers with at least one suspended subscription'
