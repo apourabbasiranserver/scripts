@@ -18,9 +18,9 @@
 #               and servername set to the host name of this server.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.2.0
+# Version     : 1.3.0
 # Usage       : setup_directadmin_backup.sh [OPTIONS]
-# Options     : -u, --user NAME      FTP username on the backup server
+# Options     : -u, --user NAME      FTP username, must be the short host name (default)
 #               --password PASS      FTP password (asked silently when omitted)
 #               -n, --dry-run        Show what would be done, change nothing
 #               -y, --yes            Do not ask for confirmation
@@ -49,7 +49,7 @@ TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL
 source /dev/stdin <<< "$TSL3_LOADER_SRC"
 log_start
 
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.3.0"
 
 readonly DA_ROOT="/usr/local/directadmin"
 readonly DA_ADMIN_DIR="${DA_ROOT}/data/admin"
@@ -126,7 +126,8 @@ ${TSL3_SCRIPT_NAME} v${SCRIPT_VERSION} - Tech Support L3
 Usage: ${TSL3_SCRIPT_NAME}.sh [OPTIONS]
 
 Options:
-  -u, --user NAME      FTP username on the backup server
+  -u, --user NAME      FTP username on the backup server (optional, default is
+                       the short host name, e.g. lh745; any other value is refused)
   --password PASS      FTP password (asked silently when omitted, which is
                        safer: an argument is visible in the process list)
   -n, --dry-run        Show what would be done, change nothing
@@ -144,7 +145,7 @@ The multi server file ${CLUSTER_FILE_NAME} is copied to ${DA_ADMIN_DIR}/.
 
 Examples:
   ${TSL3_SCRIPT_NAME}.sh
-  ${TSL3_SCRIPT_NAME}.sh -u lh775
+  ${TSL3_SCRIPT_NAME}.sh -n
 EOF
 }
 
@@ -259,21 +260,23 @@ check_prerequisites() {
 }
 
 # Function    : prompt_missing_inputs
-# Description : Asks for the username and password when they were not given.
+# Description : Sets the FTP username to the short host name when it was not given,
+#               and asks for the password when it was not given.
 # Arguments   : none
 # Returns     : 0 on success, 1 when a value is missing and no terminal is available
 prompt_missing_inputs() {
-    if [[ -z "$FTP_USER" || -z "$FTP_PASS" ]]; then
-        # Read from the terminal so the prompts also work when run via curl | bash.
+    if [[ -z "$FTP_USER" ]]; then
+        FTP_USER="$HOST_NAME"
+    fi
+
+    if [[ -z "$FTP_PASS" ]]; then
+        # Read from the terminal so the prompt also works when run via curl | bash.
         if ! { : </dev/tty; } 2>/dev/null; then
-            echo_error "No terminal available to ask for the missing values; pass --user and --password"
+            echo_error "No terminal available to ask for the password; pass --password"
             return 1
         fi
     fi
 
-    if [[ -z "$FTP_USER" ]]; then
-        read -r -p "FTP username: " FTP_USER </dev/tty
-    fi
     if [[ -z "$FTP_PASS" ]]; then
         read -r -s -p "FTP password: " FTP_PASS </dev/tty
         echo >/dev/tty
@@ -281,12 +284,17 @@ prompt_missing_inputs() {
 }
 
 # Function    : validate_inputs
-# Description : Validates the FTP username and password.
+# Description : Validates the FTP username (it must be the short host name) and password.
 # Arguments   : none
 # Returns     : 0, or exits with the usage code on invalid input
 validate_inputs() {
     if ! check_regex "$FTP_USER" "$RE_USER"; then
         echo_error "Invalid FTP username (letters, digits, dot, underscore and dash, up to 32 chars)"
+        exit "$TSL3_EXIT_USAGE"
+    fi
+
+    if [[ "$FTP_USER" != "$HOST_NAME" ]]; then
+        echo_error "FTP username '${FTP_USER}' must be the host name '${HOST_NAME}'"
         exit "$TSL3_EXIT_USAGE"
     fi
 
