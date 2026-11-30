@@ -13,9 +13,12 @@
 #               downloads the multi server file (cluster.conf) from the
 #               repository files/ folder into the same folder. The System
 #               Backup is only configured, no cron is created for it.
+#               It also installs directadmin.conf from the repository files/
+#               folder, with ethernet_dev set to the main network interface
+#               and servername set to the host name of this server.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.1.0
+# Version     : 1.2.0
 # Usage       : setup_directadmin_backup.sh [OPTIONS]
 # Options     : -u, --user NAME      FTP username on the backup server
 #               --password PASS      FTP password (asked silently when omitted)
@@ -24,13 +27,14 @@
 #               -h, --help           Show this help
 #               -V, --version        Show the script version
 # Requires    : root, DirectAdmin, curl, awk, sed, base64, install, mktemp,
-#               getent, cmp, grep (lsattr and chattr are used when present)
+#               getent, cmp, grep, ip (lsattr and chattr are used when present)
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
 # Files       : /usr/local/directadmin/data/admin/backup_crons.list
 #               /usr/local/directadmin/data/admin/backup.conf
 #               /usr/local/directadmin/data/admin/sysbk.conf
 #               /usr/local/directadmin/data/admin/sysbk.custom_paths
 #               /usr/local/directadmin/data/admin/cluster.conf
+#               /usr/local/directadmin/conf/directadmin.conf
 #               An existing different file is replaced after a timestamped
 #               backup (<file>.tsl3.bak.<epoch>) is made next to it. The
 #               immutable / append-only flags of a file are removed for the
@@ -45,7 +49,7 @@ TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL
 source /dev/stdin <<< "$TSL3_LOADER_SRC"
 log_start
 
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 
 readonly DA_ROOT="/usr/local/directadmin"
 readonly DA_ADMIN_DIR="${DA_ROOT}/data/admin"
@@ -56,6 +60,8 @@ readonly SYSBK_CONF="${DA_ADMIN_DIR}/sysbk.conf"
 readonly SYSBK_PATHS_FILE="${DA_ADMIN_DIR}/sysbk.custom_paths"
 readonly CLUSTER_CONF="${DA_ADMIN_DIR}/cluster.conf"
 readonly CLUSTER_FILE_NAME="cluster.conf"
+readonly DA_CONF="${DA_ROOT}/conf/directadmin.conf"
+readonly DA_CONF_NAME="directadmin.conf"
 readonly CALENDAR_URL="https://scripts.iranserver.com/Is_IO/API_Project/baCapChecK/CaleNdar/CaleNdar_All_Host_.json"
 readonly BACKUP_DOMAIN="irandns.com"
 
@@ -94,11 +100,14 @@ readonly RE_PASS_UNSAFE='["\$`]'
 readonly RE_SERVER='^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$'
 # One line of cluster.conf: "<server>=<url encoded settings>", nothing else.
 readonly RE_CLUSTER_LINE='^[A-Za-z0-9.-]+=[A-Za-z0-9_=&%+/.-]+$'
+readonly RE_IFACE='^[A-Za-z0-9._-]{1,15}$'
 
 FTP_USER=""
 FTP_PASS=""
 FTP_SERVER=""
 HOST_NAME=""
+ETH_DEV=""
+SERVER_NAME=""
 ASSUME_YES="false"
 CAL_TAG=""
 WEEKLY1_DAYS=""
@@ -229,7 +238,7 @@ check_prerequisites() {
         exit "$TSL3_EXIT_DEPENDENCY"
     fi
 
-    for bin in curl awk sed grep base64 install mktemp getent cmp; do
+    for bin in curl awk sed grep base64 install mktemp getent cmp ip; do
         if ! check_binary "$bin"; then
             missing=1
         fi
@@ -418,6 +427,64 @@ fetch_cluster_conf() {
     done < "$dest"
 }
 
+# Function    : detect_eth_dev
+# Description : Prints the network interface of the default route (e.g. ens3).
+# Arguments   : none
+# Returns     : 0 on success, 1 when no default route interface is found
+detect_eth_dev() {
+    local dev
+
+    dev=$(ip -o route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
+    [[ -n "$dev" ]] || return 1
+    printf '%s' "$dev"
+}
+
+# Function    : fetch_directadmin_conf
+# Description : Downloads directadmin.conf from the files/ folder and fills
+#               ethernet_dev (default route interface) and servername (host name)
+#               with the values of this server.
+# Arguments   : none
+# Returns     : 0 on success, 1 on failure
+fetch_directadmin_conf() {
+    local dest="${WORK_DIR}/${DA_CONF_NAME}"
+
+    echo_info "Downloading ${DA_CONF_NAME} from the files folder"
+    if ! fetch_file "$DA_CONF_NAME" "$dest"; then
+        echo_error "Could not download ${DA_CONF_NAME}"
+        return 1
+    fi
+    if [[ ! -s "$dest" ]]; then
+        echo_error "${DA_CONF_NAME} is empty"
+        return 1
+    fi
+
+    ETH_DEV=$(detect_eth_dev) || { echo_error "Could not detect the network interface (no default route)"; return 1; }
+    if ! check_regex "$ETH_DEV" "$RE_IFACE"; then
+        echo_error "Invalid network interface: '${ETH_DEV}'"
+        return 1
+    fi
+
+    SERVER_NAME=$(hostname -f 2>/dev/null || hostname 2>/dev/null)
+    SERVER_NAME="${SERVER_NAME,,}"
+    if ! check_regex "$SERVER_NAME" "$RE_SERVER"; then
+        echo_error "Invalid server name: '${SERVER_NAME}'"
+        return 1
+    fi
+
+    if ! awk -v eth="$ETH_DEV" -v srv="$SERVER_NAME" '
+        /^ethernet_dev=/ { $0 = "ethernet_dev=" eth }
+        /^servername=/  { $0 = "servername=" srv }
+        { print }
+    ' "$dest" > "${dest}.new" || ! mv -f -- "${dest}.new" "$dest"; then
+        echo_error "Could not fill ${DA_CONF_NAME}"
+        return 1
+    fi
+    if ! grep -qx "ethernet_dev=${ETH_DEV}" "$dest" || ! grep -qx "servername=${SERVER_NAME}" "$dest"; then
+        echo_error "${DA_CONF_NAME} does not contain ethernet_dev and servername lines"
+        return 1
+    fi
+}
+
 # Function    : url_encode
 # Description : Percent-encodes a string the way DirectAdmin writes its cron files:
 #               everything except letters becomes %XX (digits, dots and underscores too).
@@ -598,14 +665,15 @@ get_special_attrs() {
 }
 
 # Function    : install_file_if_changed
-# Description : Installs a file as diradmin:diradmin 600, keeping a timestamped
+# Description : Installs a file as owner:owner 600, keeping a timestamped
 #               backup when an existing file differs. Immutable / append-only flags
 #               of the old file are removed for the write and set again afterwards.
-# Arguments   : $1 - source file, $2 - destination file
+# Arguments   : $1 - source file, $2 - destination file, $3 - owner (default diradmin)
 # Returns     : 0 on success, 1 on failure
 install_file_if_changed() {
     local src="$1"
     local dest="$2"
+    local owner="${3:-$DA_OWNER}"
     local flags=""
     local rc=0
 
@@ -640,7 +708,7 @@ install_file_if_changed() {
         fi
     fi
 
-    if ! install -m 600 -o "$DA_OWNER" -g "$DA_OWNER" -- "$src" "$dest"; then
+    if ! install -m 600 -o "$owner" -g "$owner" -- "$src" "$dest"; then
         echo_error "Could not write ${dest}"
         rc=1
     fi
@@ -671,6 +739,7 @@ confirm_action() {
     echo_info "System Backup    : FTP to ${SYSBK_RPATH} on ${FTP_SERVER} (config only, no cron)"
     echo_info "System Backup    : extra paths ${SYSBK_PATHS[*]}"
     echo_info "Files            : ${CRONS_FILE}, ${BACKUP_CONF}, ${SYSBK_CONF}, ${SYSBK_PATHS_FILE}, ${CLUSTER_CONF}"
+    echo_info "DA config        : ${DA_CONF} (ethernet_dev=${ETH_DEV}, servername=${SERVER_NAME})"
 
     if [[ -s "$CRONS_FILE" ]]; then
         existing=$(grep -c . "$CRONS_FILE")
@@ -697,7 +766,7 @@ confirm_action() {
 
 # Function    : write_all
 # Description : Builds and installs backup_crons.list, backup.conf, sysbk.conf,
-#               sysbk.custom_paths and cluster.conf.
+#               sysbk.custom_paths, cluster.conf and directadmin.conf.
 # Arguments   : none
 # Returns     : 0 on success, 1 on failure
 write_all() {
@@ -716,6 +785,7 @@ write_all() {
     install_file_if_changed "$sysbk_tmp" "$SYSBK_CONF" || return 1
     install_file_if_changed "$paths_tmp" "$SYSBK_PATHS_FILE" || return 1
     install_file_if_changed "${WORK_DIR}/${CLUSTER_FILE_NAME}" "$CLUSTER_CONF" || return 1
+    install_file_if_changed "${WORK_DIR}/${DA_CONF_NAME}" "$DA_CONF" root || return 1
 }
 
 # Function    : main
@@ -734,7 +804,7 @@ main() {
     TMP_DIRS+=("$WORK_DIR")
 
     # Download and validate everything before anything on the server is changed.
-    if ! fetch_calendar || ! fetch_cluster_conf; then
+    if ! fetch_calendar || ! fetch_cluster_conf || ! fetch_directadmin_conf; then
         cleanup_tmp
         exit "$TSL3_EXIT_ERROR"
     fi
