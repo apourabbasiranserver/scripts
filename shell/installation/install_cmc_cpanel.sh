@@ -37,11 +37,29 @@ CMC_COMMIT="2923c43f8f8790b1fcdd6b1a4fe269f78044f3e5"
 CMC_URL="https://raw.githubusercontent.com/centminmod/configserver-scripts/${CMC_COMMIT}/cmc.tgz"
 CMC_SHA256="69566976c4522ff1d0884b8087ddedf259384f397852833f11b52f9b3433f12c"
 CMC_DEST="/usr/local/cpanel/whostmgr/docroot/cgi/configserver"
-CMC_REGISTER="/usr/local/cpanel/bin/register_appconfig"
-CMC_RESTART="/usr/local/cpanel/bin/restartsrv_cpsrvd"
 ASSUME_YES="false"
 WORK_DIR=""
 CMC_LOCK_FD=""
+
+# Function    : resolve_cpanel_binary
+# Description : Finds a cPanel binary in its known locations using command -v.
+#               Logs the resolved path for debugging.
+# Arguments   : $1 - binary name (e.g. restartsrv_cpsrvd)
+# Returns     : 0 and prints path on success, 1 if not found
+resolve_cpanel_binary() {
+    local name="$1" path=""
+    # Try the name directly first (handles aliases and PATH entries).
+    path=$(command -v "$name" 2>/dev/null) && [[ -x "$path" ]] && echo "$path" && return 0
+    # Try known cPanel locations in order of preference.
+    for path in \
+        "/usr/local/cpanel/bin/$name" \
+        "/scripts/$name" \
+        "/usr/local/cpanel/scripts/$name" \
+        "/usr/cpanel/bin/$name"; do
+        [[ -x "$path" ]] && echo "$path" && return 0
+    done
+    return 1
+}
 
 # Function    : usage
 # Description : Prints usage, options and upstream installer side effects.
@@ -98,19 +116,38 @@ parse_args() {
 # Arguments   : none
 # Returns     : 0, or exits with the appropriate standard code
 check_environment() {
-    local binary cpanel_version=""
+    local binary cpanel_version="" resolved=""
+
     require_root || exit "$TSL3_EXIT_PERMISSION"
     if ! is_cpanel; then
         echo_error "cPanel was not detected on this server."
         exit "$TSL3_EXIT_DEPENDENCY"
     fi
+
+    # Check standard system binaries.
     for binary in curl tar gzip file sha256sum mktemp rm cmp sh mkdir chmod cp cat cut sed flock \
-        /usr/local/cpanel/3rdparty/bin/perl "$CMC_REGISTER" "$CMC_RESTART" /scripts/restartsrv_httpd; do
+        /scripts/restartsrv_httpd; do
         if ! check_binary "$binary"; then
             echo_error "Required binary not found: ${binary}"
             exit "$TSL3_EXIT_DEPENDENCY"
         fi
     done
+
+    # Check cPanel Perl (required by cmcwrap.pl).
+    if ! check_binary /usr/local/cpanel/3rdparty/bin/perl; then
+        echo_error "Required binary not found: /usr/local/cpanel/3rdparty/bin/perl"
+        exit "$TSL3_EXIT_DEPENDENCY"
+    fi
+
+    # Resolve and verify cPanel-specific binaries.
+    for binary in register_appconfig restartsrv_cpsrvd; do
+        if ! resolved=$(resolve_cpanel_binary "$binary"); then
+            echo_error "Required cPanel binary not found: ${binary}"
+            exit "$TSL3_EXIT_DEPENDENCY"
+        fi
+        echo_info "Resolved ${binary}: ${resolved}"
+    done
+
     if [[ ! -s /usr/local/cpanel/version ]]; then
         echo_error "The cPanel version file is missing or empty."
         exit "$TSL3_EXIT_DEPENDENCY"
@@ -203,7 +240,20 @@ finish() {
 # Arguments   : none
 # Returns     : 0 on success, 1 on any failed operation
 install_cmc() {
-    local digest relative
+    local digest relative register_bin="" restart_bin=""
+
+    # Resolve cPanel binary paths at runtime.
+    if ! register_bin=$(resolve_cpanel_binary register_appconfig); then
+        echo_error "Cannot resolve register_appconfig path."
+        return 1
+    fi
+    if ! restart_bin=$(resolve_cpanel_binary restartsrv_cpsrvd); then
+        echo_error "Cannot resolve restartsrv_cpsrvd path."
+        return 1
+    fi
+    echo_info "Using register_appconfig: ${register_bin}"
+    echo_info "Using restartsrv_cpsrvd: ${restart_bin}"
+
     if [[ "$TSL3_DRY_RUN" == "true" ]]; then
         echo_notice "[DRY-RUN] Create a private temporary directory and lock installation."
         run_or_dry curl -fsS --connect-timeout 10 --max-time 120 -o '<private-temp>/cmc.tgz' "$CMC_URL"
@@ -211,8 +261,8 @@ install_cmc() {
         echo_notice "[DRY-RUN] Run upstream from its cmc directory; it may wrap modsec.conf and restart Apache."
         run_or_dry sh '<private-temp>/cmc/install.sh'
         echo_notice "[DRY-RUN] Verify installed CMC files and register the WHM application."
-        run_or_dry "$CMC_REGISTER" "${CMC_DEST}/cmc/cmc.conf"
-        run_or_dry "$CMC_RESTART"
+        run_or_dry "$register_bin" "${CMC_DEST}/cmc/cmc.conf"
+        run_or_dry "$restart_bin"
         run_or_dry rm -rf -- '<private-temp>'
         return 0
     fi
@@ -267,9 +317,9 @@ install_cmc() {
         return 1
     fi
     # Re-register explicitly because the upstream script can mask registration failures.
-    run_or_dry run_logged "$CMC_REGISTER" "${CMC_DEST}/cmc/cmc.conf" || return 1
+    run_or_dry run_logged "$register_bin" "${CMC_DEST}/cmc/cmc.conf" || return 1
     echo_info "Restarting the cPanel control-panel service (cpsrvd)."
-    run_or_dry run_logged "$CMC_RESTART" || return 1
+    run_or_dry run_logged "$restart_bin" || return 1
     echo_success "CMC installation completed successfully."
 }
 
