@@ -27,6 +27,7 @@ Frequently used scripts. Every command below runs the script directly from the r
 
 | Script | Description | Run |
 |---|---|---|
+| [audit_cloudlinux_kernel_cves.sh](shell/audit_cloudlinux_kernel_cves.sh) | Read-only audit of running and installed CloudLinux kernels against the supplied fixed-kernel thresholds for three CVEs. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/audit_cloudlinux_kernel_cves.sh)` |
 | [change_password_and_email.sh](shell/change_password_and_email.sh) | Sets new random passwords for root and the panel admin user ('staff' on cPanel, 'admin' on DirectAdmin) and e-mails them. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/change_password_and_email.sh)` |
 | [check_modsecurity_cve_2026_73857.sh](shell/check_modsecurity_cve_2026_73857.sh) | Checks ModSecurity versions against CVE-2026-73857. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/check_modsecurity_cve_2026_73857.sh)` |
 | [cpanel_live_dump_database.sh](shell/cpanel_live_dump_database.sh) | Online (no downtime) backup of every MySQL user and its privileges, one file per user plus one full dump, and the MySQL / cPanel MySQL configuration files. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/cpanel_live_dump_database.sh)` |
