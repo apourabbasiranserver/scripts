@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==========================================================
-# Script      : setup_directadmin_backup.sh
+# Script      : setup_directadmin.sh
 # Description : Creates the DirectAdmin admin backup crons of a server: two
 #               weekly FTP backups (/weekly1 and /weekly2, days of the month
 #               read from the shared backup calendar of this host) and one
@@ -42,7 +42,7 @@
 # ==========================================================
 
 # Set this to the script filename without the .sh suffix.
-TSL3_SCRIPT_NAME="setup_directadmin_backup"
+TSL3_SCRIPT_NAME="setup_directadmin"
 TSL3_LOADER_URL="https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh"
 TSL3_LOADER_SRC=$(curl -fsS --connect-timeout 10 --max-time 30 "$TSL3_LOADER_URL") \
     || { echo "ERROR: cannot download the TSL3 loader" >&2; exit 3; }
