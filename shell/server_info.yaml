@@ -2,7 +2,7 @@
 ---
 - name: Basic Linux Server Information
   hosts: all
-  become: false
+  become: true
   gather_facts: true
 
   tasks:
