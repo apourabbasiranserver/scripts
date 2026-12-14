@@ -16,3 +16,14 @@
           - "Total RAM: {{ (ansible_facts['memtotal_mb'] / 1024) | round(2) }} GB"
           - "Root Filesystem: {{ ((ansible_mounts | selectattr('mount', 'equalto', '/') | first).size_total / 1024**3) | round(2) }} GB"
           - "Root Used: {{ ((((ansible_mounts | selectattr('mount', 'equalto', '/') | first).size_total - (ansible_mounts | selectattr('mount', 'equalto', '/') | first).size_available) / 1024**3)) | round(2) }} GB"
+    - name: Create test file in /home
+      ansible.builtin.copy:
+        dest: /ansible_test.txt
+        content: |
+          This is a test file created by Ansible.
+          Hostname: {{ ansible_facts['hostname'] }}
+          OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+          Kernel: {{ ansible_facts['kernel'] }}
+        owner: root
+        group: root
+        mode: '0644'
