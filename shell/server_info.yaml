@@ -1,0 +1,21 @@
+
+---
+- name: Basic Linux Server Information
+  hosts: all
+  become: false
+  gather_facts: true
+
+  tasks:
+    - name: Display server information
+      ansible.builtin.debug:
+        msg:
+          - "Hostname: {{ ansible_hostname }}"
+          - "FQDN: {{ ansible_fqdn }}"
+          - "OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "Kernel: {{ ansible_kernel }}"
+          - "Architecture: {{ ansible_architecture }}"
+          - "CPU Cores: {{ ansible_processor_vcpus }}"
+          - "Total RAM: {{ (ansible_memtotal_mb / 1024) | round(2) }} GB"
+          - "Root Filesystem: {{ ansible_mounts | selectattr('mount', 'equalto', '/') | map(attribute='size_total') | first | filesizeformat }}"
+          - "Root Used: {{ ansible_mounts | selectattr('mount', 'equalto', '/') | map(attribute='size_used') | first | filesizeformat }}"
+          - "Root Available: {{ ansible_mounts | selectattr('mount', 'equalto', '/') | map(attribute='size_available') | first | filesizeformat }}"
