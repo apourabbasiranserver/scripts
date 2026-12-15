@@ -30,22 +30,16 @@
         src: "{{ playbook_dir }}/../{{ script_path }}"
         dest: "C:\\Windows\\Temp\\awx-{{ awx_job_id }}.ps1"
 
+
     - name: Execute PowerShell script
       ansible.windows.win_powershell:
         script: |
-          $scriptPath = "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
-          $scriptArgs = @()
-
-          $rawArgs = '{{ script_args | default("") | trim }}'
-          if (-not [string]::IsNullOrWhiteSpace($rawArgs)) {
-              $scriptArgs = $rawArgs -split '\s+'
-          }
-
-          Write-Output "Script: {{ script_path }}"
-          Write-Output "Arguments: $rawArgs"
-
-          & $scriptPath @scriptArgs
+          & "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
+        parameters:
+          Install: "{{ '-Install' in (script_args | default('') | split()) }}"
+          IncludePreview: "{{ '-IncludePreview' in (script_args | default('') | split()) }}"
       register: script_result
+
 
     - name: Show PowerShell output
       ansible.builtin.debug:
