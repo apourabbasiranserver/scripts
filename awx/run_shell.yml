@@ -2,8 +2,6 @@
 - name: Run Shell Script
   hosts: all
   gather_facts: false
-  become: "{{ run_as_root | default(false) | bool }}"
-  become_method: sudo
   tasks:
     - name: Validate script path
       ansible.builtin.assert:
@@ -11,18 +9,24 @@
           - script_path is defined
           - script_path is match('^shell/[A-Za-z0-9_./-]+\.sh$')
           - "'..' not in script_path.split('/')"
+
     - name: Check script exists
       ansible.builtin.stat:
         path: "{{ playbook_dir }}/../{{ script_path }}"
       delegate_to: localhost
       register: source_script
+
     - name: Require existing script
       ansible.builtin.assert:
         that: source_script.stat.exists
+
     - name: Execute shell script
       ansible.builtin.script: "{{ playbook_dir }}/../{{ script_path }}"
+      become: "{{ run_as_root | default(false) | bool }}"
+      become_method: sudo
       register: script_result
       changed_when: false
+
     - name: Show output
       ansible.builtin.debug:
         var: script_result.stdout_lines
