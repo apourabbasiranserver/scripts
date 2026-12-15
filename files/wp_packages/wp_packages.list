@@ -1,0 +1,14 @@
+# WordPress hosting packages installed by setup_wordpress_packages.sh.
+# One DirectAdmin user package name per line. Blank lines and # comments are ignored.
+#
+# For every name listed here these files must exist in the files/ folder:
+#   wp_pkg_<name>.pkg        DirectAdmin user package
+#   wp_lve_packages.xml      a <package id="<name>" ...> block
+# The reseller package (islh) comes from wp_reseller_islh.pkg.
+Cheetah-500M
+Cheetah-2
+Cheetah-5
+Cheetah-10
+Cheetah-20
+Cheetah-30
+Cheetah-50

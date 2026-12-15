@@ -1,0 +1,67 @@
+---
+- name: Run PowerShell Script
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    - name: Validate script path
+      ansible.builtin.assert:
+        that:
+          - script_path is defined
+          - script_path is match('^powershells/[A-Za-z0-9_./-]+\.ps1$')
+          - "'..' not in script_path.split('/')"
+        fail_msg: Invalid PowerShell script_path
+
+    - name: Check controller script exists
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/../{{ script_path }}"
+      delegate_to: localhost
+      register: source_script
+
+    - name: Require existing script
+      ansible.builtin.assert:
+        that:
+          - source_script.stat.exists
+          - source_script.stat.isreg
+        fail_msg: PowerShell script does not exist
+
+    - name: Copy script to Windows host
+      ansible.windows.win_copy:
+        src: "{{ playbook_dir }}/../{{ script_path }}"
+        dest: "C:\\Windows\\Temp\\awx-{{ awx_job_id }}.ps1"
+
+    - name: Execute PowerShell script
+      ansible.windows.win_powershell:
+        script: |
+          $scriptPath = "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
+          $rawArgs = '{{ script_args | default("") | trim }}'
+          $invokeArgs = @{}
+
+          if ($rawArgs -match '(^|\s)-Install(\s|$)') {
+              $invokeArgs.Install = $true
+          }
+
+          if ($rawArgs -match '(^|\s)-IncludePreview(\s|$)') {
+              $invokeArgs.IncludePreview = $true
+          }
+
+          Write-Output "Execution identity: $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+          & $scriptPath @invokeArgs
+      become: true
+      become_method: runas
+      become_user: SYSTEM
+      register: script_result
+    
+    - name: Show PowerShell output
+      ansible.builtin.debug:
+        msg:
+          - "Output: {{ script_result.output | default([]) | join('\n') }}"
+          - "Host Output: {{ script_result.host_out | default('') }}"
+          - "Host Error: {{ script_result.host_err | default('') }}"
+          - "PowerShell Errors: {{ script_result.error | default([]) | to_nice_json }}"
+          - "Exit Code: {{ script_result.rc | default('unknown') }}"
+
+    - name: Remove temporary script
+      ansible.windows.win_file:
+        path: "C:\\Windows\\Temp\\awx-{{ awx_job_id }}.ps1"
+        state: absent

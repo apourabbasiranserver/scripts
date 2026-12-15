@@ -1,0 +1,56 @@
+        <package id="Cheetah-500M" reseller="@RESELLER@">
+                <cpu limit="500%"/>
+                <pmem limit="1310720"/>
+                <nproc limit="100"/>
+                <other maxentryprocs="100"/>
+                <iops limit="1024"/>
+                <io limit="8192"/>
+        </package>
+        <package id="Cheetah-2" reseller="@RESELLER@">
+                <cpu limit="500%"/>
+                <pmem limit="1310720"/>
+                <nproc limit="100"/>
+                <other maxentryprocs="100"/>
+                <iops limit="1024"/>
+                <io limit="8192"/>
+        </package>
+        <package id="Cheetah-5" reseller="@RESELLER@">
+                <cpu limit="500%"/>
+                <pmem limit="1310720"/>
+                <nproc limit="100"/>
+                <other maxentryprocs="100"/>
+                <iops limit="1024"/>
+                <io limit="8192"/>
+        </package>
+        <package id="Cheetah-10" reseller="@RESELLER@">
+                <cpu limit="500%"/>
+                <pmem limit="1310720"/>
+                <nproc limit="100"/>
+                <other maxentryprocs="100"/>
+                <iops limit="1024"/>
+                <io limit="8192"/>
+        </package>
+        <package id="Cheetah-20" reseller="@RESELLER@">
+                <cpu limit="500%"/>
+                <pmem limit="1310720"/>
+                <nproc limit="100"/>
+                <other maxentryprocs="100"/>
+                <iops limit="1024"/>
+                <io limit="8192"/>
+        </package>
+        <package id="Cheetah-30" reseller="@RESELLER@">
+                <cpu limit="500%"/>
+                <pmem limit="1310720"/>
+                <nproc limit="100"/>
+                <other maxentryprocs="100"/>
+                <iops limit="1024"/>
+                <io limit="8192"/>
+        </package>
+        <package id="Cheetah-50" reseller="@RESELLER@">
+                <cpu limit="500%"/>
+                <pmem limit="1310720"/>
+                <nproc limit="100"/>
+                <other maxentryprocs="100"/>
+                <iops limit="1024"/>
+                <io limit="8192"/>
+        </package>

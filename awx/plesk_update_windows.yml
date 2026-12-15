@@ -1,0 +1,30 @@
+---
+- name: Check and update Plesk for Windows
+  hosts: "{{ target_hosts | default('all') }}"
+  gather_facts: false
+  vars:
+    tsl3_script_url: "https://git.greenweb.ir/tsl3/scripts/-/raw/main/powershells/plesk_update_windows.ps1"
+    plesk_target_version: "18.0.83.1"
+    plesk_release_id: "PANEL_18_0_83_WIN"
+    plesk_installer_path: "C:\\Temp\\plesk-installer.exe"
+    # false = check only, true = upgrade
+    plesk_apply: false
+    plesk_dry_run: false
+  tasks:
+    - name: Run plesk_update_windows.ps1 on the server
+      ansible.windows.win_shell: >-
+        $sb = [scriptblock]::Create((irm '{{ tsl3_script_url }}'));
+        & $sb -TargetVersion '{{ plesk_target_version }}'
+        -ReleaseId '{{ plesk_release_id }}'
+        -InstallerPath '{{ plesk_installer_path }}'
+        {{ '-Apply' if plesk_apply | bool else '' }}
+        {{ '-DryRun' if plesk_dry_run | bool else '' }}
+      args:
+        executable: powershell.exe
+      register: plesk_result
+      failed_when: plesk_result.rc != 0
+      changed_when: "'Plesk updated to' in (plesk_result.stdout | default(''))"
+
+    - name: Show result
+      ansible.builtin.debug:
+        var: plesk_result.stdout_lines
