@@ -17,6 +17,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Checkout destination
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
       - name: Clone upstream and mirror branches and tags
         env:
           UPSTREAM_URL: https://git.greenweb.ir/tsl3/scripts.git
@@ -26,3 +32,20 @@ jobs:
           set -euo pipefail
           git clone --mirror "$UPSTREAM_URL" upstream.git
           git -C upstream.git push --prune "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" '+refs/heads/*:refs/heads/upstream/*' '+refs/tags/*:refs/tags/*'
+
+      - name: Publish upstream main files to the default branch
+        env:
+          UPSTREAM_URL: https://git.greenweb.ir/tsl3/scripts.git
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch main "$UPSTREAM_URL" upstream-main
+          rsync -a --delete --exclude='/.git/' --exclude='/.github/workflows/' upstream-main/ ./
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain)" ]; then
+            git add -A
+            git commit -m "Sync upstream main"
+            git push origin HEAD:main
+          else
+            echo "Destination main already matches upstream main."
+          fi
