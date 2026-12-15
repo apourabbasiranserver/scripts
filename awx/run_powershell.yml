@@ -24,7 +24,8 @@
         dest: "C:\\Windows\\Temp\\awx-{{ awx_job_id }}.ps1"
     - name: Execute PowerShell script
       ansible.windows.win_powershell:
-        path: "C:\\Windows\\Temp\\awx-{{ awx_job_id }}.ps1"
+        script: |
+          & "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
       register: script_result
     - name: Show output
       ansible.builtin.debug:
