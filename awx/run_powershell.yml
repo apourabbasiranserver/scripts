@@ -27,9 +27,14 @@
         script: |
           & "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
       register: script_result
-    - name: Show output
+    - name: Show PowerShell output
       ansible.builtin.debug:
-        var: script_result.output
+        msg:
+          - "Output: {{ script_result.output | default([]) | join('\n') }}"
+          - "Host Output: {{ script_result.host_out | default('') }}"
+          - "Host Error: {{ script_result.host_err | default('') }}"
+          - "PowerShell Errors: {{ script_result.error | default([]) | to_nice_json }}"
+          - "Exit Code: {{ script_result.rc | default('unknown') }}"
     - name: Remove temporary script
       ansible.windows.win_file:
         path: "C:\\Windows\\Temp\\awx-{{ awx_job_id }}.ps1"
