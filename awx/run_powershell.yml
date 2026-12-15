@@ -9,6 +9,7 @@
           - script_path is defined
           - script_path is match('^powershells/[A-Za-z0-9_./-]+\.ps1$')
           - "'..' not in script_path.split('/')"
+        fail_msg: Invalid PowerShell script_path
     - name: Check controller script exists
       ansible.builtin.stat:
         path: "{{ playbook_dir }}/../{{ script_path }}"
@@ -20,15 +21,15 @@
     - name: Copy script to Windows host
       ansible.windows.win_copy:
         src: "{{ playbook_dir }}/../{{ script_path }}"
-        dest: "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
+        dest: "C:\\Windows\\Temp\\awx-{{ awx_job_id }}.ps1"
     - name: Execute PowerShell script
       ansible.windows.win_powershell:
-        path: "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
+        path: "C:\\Windows\\Temp\\awx-{{ awx_job_id }}.ps1"
       register: script_result
     - name: Show output
       ansible.builtin.debug:
         var: script_result.output
     - name: Remove temporary script
       ansible.windows.win_file:
-        path: "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
+        path: "C:\\Windows\\Temp\\awx-{{ awx_job_id }}.ps1"
         state: absent
