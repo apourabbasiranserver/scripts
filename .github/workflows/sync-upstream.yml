@@ -30,16 +30,16 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          git clone --mirror "$UPSTREAM_URL" upstream.git
-          git -C upstream.git push --prune "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" '+refs/heads/*:refs/heads/upstream/*' '+refs/tags/*:refs/tags/*'
+          git clone --mirror "$UPSTREAM_URL" "$RUNNER_TEMP/upstream.git"
+          git -C "$RUNNER_TEMP/upstream.git" push --prune "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" '+refs/heads/*:refs/heads/upstream/*' '+refs/tags/*:refs/tags/*'
 
       - name: Publish upstream main files to the default branch
         env:
           UPSTREAM_URL: https://git.greenweb.ir/tsl3/scripts.git
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch main "$UPSTREAM_URL" upstream-main
-          rsync -a --delete --exclude='/.git/' --exclude='/.github/workflows/' upstream-main/ ./
+          git clone --depth 1 --branch main "$UPSTREAM_URL" "$RUNNER_TEMP/upstream-main"
+          rsync -a --delete --exclude='/.git/' --exclude='/.github/workflows/' "$RUNNER_TEMP/upstream-main/" ./
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ -n "$(git status --porcelain)" ]; then
