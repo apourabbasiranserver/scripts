@@ -1,0 +1,34 @@
+---
+- name: Run PowerShell Script
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Validate script path
+      ansible.builtin.assert:
+        that:
+          - script_path is defined
+          - script_path is match('^powershells/[A-Za-z0-9_./-]+\.ps1$')
+          - "'..' not in script_path.split('/')"
+    - name: Check controller script exists
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/../{{ script_path }}"
+      delegate_to: localhost
+      register: source_script
+    - name: Require existing script
+      ansible.builtin.assert:
+        that: source_script.stat.exists
+    - name: Copy script to Windows host
+      ansible.windows.win_copy:
+        src: "{{ playbook_dir }}/../{{ script_path }}"
+        dest: "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
+    - name: Execute PowerShell script
+      ansible.windows.win_powershell:
+        path: "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
+      register: script_result
+    - name: Show output
+      ansible.builtin.debug:
+        var: script_result.output
+    - name: Remove temporary script
+      ansible.windows.win_file:
+        path: "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
+        state: absent
