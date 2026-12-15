@@ -1,7 +1,7 @@
 ---
 - name: Audit CloudLinux Kernel CVEs
   hosts: all
-  become: true
+  become: false
   gather_facts: false
   tasks:
     - name: Execute CloudLinux kernel CVE audit
