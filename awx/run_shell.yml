@@ -2,6 +2,7 @@
 - name: Run Shell Script
   hosts: all
   gather_facts: false
+
   tasks:
     - name: Validate script path
       ansible.builtin.assert:
@@ -9,6 +10,7 @@
           - script_path is defined
           - script_path is match('^shell/[A-Za-z0-9_./-]+\.sh$')
           - "'..' not in script_path.split('/')"
+        fail_msg: "Invalid or missing script_path"
 
     - name: Check script exists
       ansible.builtin.stat:
@@ -18,15 +20,23 @@
 
     - name: Require existing script
       ansible.builtin.assert:
-        that: source_script.stat.exists
+        that:
+          - source_script.stat.exists
+          - source_script.stat.isreg
+        fail_msg: "Script file does not exist"
 
     - name: Execute shell script
-      ansible.builtin.script: "{{ playbook_dir }}/../{{ script_path }}"
+      ansible.builtin.script: "{{ playbook_dir }}/../{{ script_path }} {{ script_args | default('') }}"
       become: "{{ run_as_root | default(false) | bool }}"
       become_method: sudo
       register: script_result
       changed_when: false
 
-    - name: Show output
+    - name: Show script output
       ansible.builtin.debug:
         var: script_result.stdout_lines
+
+    - name: Show script errors
+      ansible.builtin.debug:
+        var: script_result.stderr_lines
+      when: script_result.stderr_lines | default([]) | length > 0
