@@ -3,9 +3,10 @@
   hosts: all
   become: false
   gather_facts: false
+
   tasks:
     - name: Execute CloudLinux kernel CVE audit
-      ansible.builtin.command: bash {{ playbook_dir }}/../shell/audit_cloudlinux_kernel_cves.sh
+      ansible.builtin.script: "{{ playbook_dir }}/../shell/audit_cloudlinux_kernel_cves.sh"
       register: audit_result
       changed_when: false
 
