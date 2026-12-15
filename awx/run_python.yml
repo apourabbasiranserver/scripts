@@ -1,0 +1,29 @@
+---
+- name: Run Python Script
+  hosts: all
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Validate script path
+      ansible.builtin.assert:
+        that:
+          - script_path is defined
+          - script_path is match('^python/[A-Za-z0-9_./-]+\.py$')
+          - "'..' not in script_path.split('/')"
+    - name: Check script exists
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/../{{ script_path }}"
+      delegate_to: localhost
+      register: source_script
+    - name: Require existing script
+      ansible.builtin.assert:
+        that: source_script.stat.exists
+    - name: Execute Python script
+      ansible.builtin.script:
+        cmd: "{{ playbook_dir }}/../{{ script_path }}"
+        executable: python3
+      register: script_result
+      changed_when: false
+    - name: Show output
+      ansible.builtin.debug:
+        var: script_result.stdout_lines
