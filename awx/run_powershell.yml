@@ -34,12 +34,23 @@
     - name: Execute PowerShell script
       ansible.windows.win_powershell:
         script: |
-          & "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
-        parameters:
-          Install: "{{ '-Install' in (script_args | default('') | split()) }}"
-          IncludePreview: "{{ '-IncludePreview' in (script_args | default('') | split()) }}"
-      register: script_result
+          $scriptPath = "C:\Windows\Temp\awx-{{ awx_job_id }}.ps1"
+          $rawArgs = '{{ script_args | default("") | trim }}'
+          $invokeArgs = @{}
 
+          if ($rawArgs -match '(^|\s)-Install(\s|$)') {
+              $invokeArgs.Install = $true
+          }
+
+          if ($rawArgs -match '(^|\s)-IncludePreview(\s|$)') {
+              $invokeArgs.IncludePreview = $true
+          }
+
+          Write-Output "Script: {{ script_path }}"
+          Write-Output "Arguments: $rawArgs"
+
+          & $scriptPath @invokeArgs
+      register: script_result
 
     - name: Show PowerShell output
       ansible.builtin.debug:
