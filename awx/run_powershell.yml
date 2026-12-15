@@ -30,7 +30,6 @@
         src: "{{ playbook_dir }}/../{{ script_path }}"
         dest: "C:\\Windows\\Temp\\awx-{{ awx_job_id }}.ps1"
 
-
     - name: Execute PowerShell script
       ansible.windows.win_powershell:
         script: |
@@ -46,12 +45,13 @@
               $invokeArgs.IncludePreview = $true
           }
 
-          Write-Output "Script: {{ script_path }}"
-          Write-Output "Arguments: $rawArgs"
-
+          Write-Output "Execution identity: $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
           & $scriptPath @invokeArgs
+      become: true
+      become_method: runas
+      become_user: SYSTEM
       register: script_result
-
+    
     - name: Show PowerShell output
       ansible.builtin.debug:
         msg:
