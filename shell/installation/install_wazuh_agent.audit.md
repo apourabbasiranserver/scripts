@@ -1,4 +1,12 @@
-# install_wazuh_agent 1.3.2 audit
+# install_wazuh_agent 1.3.3 audit
+
+## 1.3.3 UPDATE
+
+Check both `g++` and CMake's default `c++` driver for a readable `libstdc++.a`
+and successful static-runtime linking in the same cleared environment as the
+vendor installer. Fail before source acquisition if either driver is unusable.
+The `libstdc++-static` prerequisite introduced in 1.3.2 remains required on RPM.
+No compiler symlinks or repository settings are changed. Linux integration NOT RUN.
 
 ## 1.3.2 UPDATE
 

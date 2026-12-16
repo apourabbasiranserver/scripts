@@ -14,7 +14,7 @@ log_start
 #               optionally build pinned source into /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.3.2
+# Version     : 1.3.3
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--method package|source] [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
@@ -32,7 +32,7 @@ log_start
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.3.2"
+SCRIPT_VERSION="1.3.3"
 INSTALL_METHOD=package
 SOURCE_DEPS=source
 AGENT_NAME=""
@@ -209,15 +209,21 @@ prepare_build() {
             pkgconf-pkg-config curl ca-certificates openssl-devel systemd-devel libcap-devel \
             libselinux-devel zlib-devel pcre2-devel libstdc++-static || fail "Build dependency installation failed. Static C++ runtime (libstdc++-static) must be available from approved OS repositories."
     fi
-    local binary
-    for binary in git python3 gcc g++ make cmake ld head; do
+    local binary compiler archive
+    for binary in git python3 gcc g++ c++ make cmake ld head env; do
         check_binary "$binary" || fail "Missing build dependency: ${binary}" 3
     done
     # Flatbuffers uses static C++/GCC runtimes even for its compiler sanity test.
     # Link (but do not execute) a small program before downloading/building Wazuh.
     printf '#include <iostream>\nint main() { std::cout << "ok"; return 0; }\n' > "$WORK_DIR/toolchain-check.cpp" || fail "Cannot stage compiler check."
-    g++ -fPIE -static-libstdc++ -static-libgcc "$WORK_DIR/toolchain-check.cpp" \
-        -o "$WORK_DIR/toolchain-check" || fail "C++ static-runtime link test failed. Check libstdc++-static, libstdc++ development files and the selected GCC toolchain." 3
+    for compiler in g++ c++; do
+        archive=$(env -i PATH="$PATH" HOME=/root "$compiler" -print-file-name=libstdc++.a) || fail "Cannot inspect ${compiler} static runtime." 3
+        [[ "$archive" == /* && -r "$archive" ]] || fail "${compiler} cannot find libstdc++.a. Install libstdc++-static matching this compiler from approved OS repositories." 3
+        env -i PATH="$PATH" HOME=/root "$compiler" -fPIE -static-libstdc++ -static-libgcc \
+            "$WORK_DIR/toolchain-check.cpp" -o "$WORK_DIR/toolchain-check" \
+            || fail "${compiler} static-runtime link test failed. Check compiler/runtime package versions; source download/build has not started." 3
+    done
+    echo_success "Both g++ and c++ passed static-runtime link checks."
 }
 
 # Function    : download_source
