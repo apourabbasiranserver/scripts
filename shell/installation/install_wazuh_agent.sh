@@ -14,7 +14,7 @@ log_start
 #               RHEL-compatible Linux using an enrollment token.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.0.0
+# Version     : 1.0.1
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--agent-name NAME] [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
@@ -25,14 +25,14 @@ log_start
 #               -V, --version      Show script version.
 # Requires    : root, Bash, curl, CA certificates, systemd, flock,
 #               coreutils, grep, sed, apt-get/dpkg-query or dnf/yum/rpm.
-#               RC3 package source verification is pending; execution is blocked.
+#               A Wazuh 5.x manager compatible with the installed agent.
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
 # Files       : none
 # ==========================================================
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.0.1"
 AGENT_NAME="${WAZUH_AGENT_NAME:-}"
 TOKEN_FILE=""
 INSTALL_TOKEN="${WAZUH_ENROLLMENT_TOKEN:-}"
@@ -119,7 +119,7 @@ cleanup() {
 validate_host() {
     local binary distro installed
     require_root || exit 4
-    for binary in curl systemctl flock stat hostname grep sed install mktemp rm rmdir; do
+    for binary in curl systemctl flock stat hostname grep sed install mktemp rm rmdir sleep; do
         check_binary "$binary" || fail "Missing dependency: ${binary}" 3
     done
     [[ -d /run/systemd/system ]] || fail "A running systemd host is required." 3
@@ -226,10 +226,8 @@ install_agent() {
 main() {
     local answer attempt
     parse_args "$@"
-    # The target manager is 5.0.0-rc3-1. Never install a newer stable
-    # agent implicitly while the matching signed RC repositories are unverified.
-    fail "Installation is blocked: the signed agent package source for manager 5.0.0-rc3-1 must be verified before this draft can be used." 3
     validate_host
+    echo_warning "The production 5.x repository is used, not a pinned RC3 package. Confirm manager compatibility before installing."
     if [[ "$TSL3_DRY_RUN" == true ]]; then
         unset INSTALL_TOKEN
         run_or_dry echo_info "Would add the official signed 5.x repository, install prerequisites and wazuh-agent with a private token, prevent automatic upgrades, and enable/start the service."
