@@ -1,4 +1,14 @@
-# install_wazuh_agent 1.3.4 audit
+# install_wazuh_agent 1.3.5 audit
+
+## 1.3.5 UPDATE
+
+Retain the conditional GCC 8 filesystem link fix. Additionally replace the single
+`NPM().getPackages(...)` factory call in modernPackageDataRetriever.hpp with
+`NPM<>().getPackages(...)`: explicitly use the default PackageMetadataJsonReader
+template argument instead of relying on class template argument deduction with
+the defaulted constructor argument (rejected by the reported GCC 8 toolchain).
+No package-inventory functionality is disabled. Reject unexpected call shapes;
+the transformation is idempotent. Full Linux compilation remains NOT RUN.
 
 ## 1.3.4 UPDATE
 

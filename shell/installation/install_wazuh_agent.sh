@@ -14,7 +14,7 @@ log_start
 #               optionally build pinned source into /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.3.4
+# Version     : 1.3.5
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--method package|source] [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
@@ -32,7 +32,7 @@ log_start
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.3.4"
+SCRIPT_VERSION="1.3.5"
 INSTALL_METHOD=package
 SOURCE_DEPS=source
 AGENT_NAME=""
@@ -243,6 +243,28 @@ with open(sys.argv[1], encoding='utf-8') as stream:
 sys.exit(0 if version.get('version') == '5.0.0' and version.get('stage') == 'rc3' else 1)
 PY
     patch_gcc8_filesystem
+    patch_npm_template
+}
+
+# Function    : patch_npm_template
+# Description : Spell out default template arguments for GCC 8 compatibility.
+# Arguments   : none
+# Returns     : 0 or exits if the expected pinned call cannot be found
+patch_npm_template() {
+    python3 - "$SOURCE_DIR/src/data_provider/src/packages/modernPackageDataRetriever.hpp" <<'PY' || fail "Cannot apply NPM template compatibility fix."
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+old = 'NPM().getPackages(paths.at("NPM"), std::move(cbCopy));'
+new = 'NPM<>().getPackages(paths.at("NPM"), std::move(cbCopy));'
+if text.count(new) == 1 and old not in text:
+    sys.exit(0)
+if text.count(old) != 1 or new in text:
+    sys.exit('Unexpected NPM factory call in pinned source')
+path.write_text(text.replace(old, new))
+PY
+    echo_info "Applied explicit NPM<> default-template compatibility fix."
 }
 
 # Function    : patch_gcc8_filesystem
