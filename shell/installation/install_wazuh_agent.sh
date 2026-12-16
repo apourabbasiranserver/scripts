@@ -14,7 +14,7 @@ log_start
 #               optionally build pinned source into /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.3.6
+# Version     : 1.3.7
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--method package|source] [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
@@ -32,7 +32,7 @@ log_start
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.3.6"
+SCRIPT_VERSION="1.3.7"
 INSTALL_METHOD=package
 SOURCE_DEPS=source
 AGENT_NAME=""
@@ -335,7 +335,7 @@ PY
 install_agent() {
     local result external_src_only=yes
     if [[ "$SOURCE_DEPS" == prebuilt ]]; then external_src_only=no; fi
-    echo_info "Building RC3 in ${INSTALL_DIR}; this may take several minutes."
+    echo_info "Building RC3 in ${INSTALL_DIR}; requested build threads: 1 (lower memory use); this may take several minutes."
     echo_info "Source dependencies: ${SOURCE_DEPS}; compiler/linker: $(gcc -dumpversion) / $(ld --version | head -n 1)"
     # Explicit preloads skip discovery/migration of /var/ossec. Never permit directory deletion.
     cat > "$SOURCE_DIR/etc/preloaded-vars.conf" <<'VARS' || fail "Cannot stage installer options."
@@ -357,7 +357,7 @@ VARS
         unset INSTALL_TOKEN
         # EXTERNAL_SRC_ONLY is the vendor Makefile's supported switch. Set it for
         # both dependency acquisition and build through the installer's environment.
-        env -i PATH="$PATH" HOME=/root USER_DIR="$INSTALL_DIR" THREADS=2 \
+        env -i PATH="$PATH" HOME=/root USER_DIR="$INSTALL_DIR" THREADS=1 \
             EXTERNAL_SRC_ONLY="$external_src_only" \
             sh ./install.sh < /dev/null
     ) || fail "Source installation failed; partial /opt/wazuh is retained for inspection, not automatically removed."

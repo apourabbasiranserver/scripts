@@ -1,4 +1,13 @@
-# install_wazuh_agent 1.3.6 audit
+# install_wazuh_agent 1.3.7 audit
+
+## 1.3.7 UPDATE
+
+Request THREADS=1 rather than 2 in the vendor installer environment to reduce
+source-build memory pressure. Retain all 1.3.6 compatibility patches. Reported
+SIGKILL of cc1plus is consistent with OOM/resource enforcement, but needs host
+kernel/resource-limit logs to confirm. This is a mitigation, not a memory
+guarantee: nested dependency builds may have their own concurrency settings.
+No swap, resource limits, or system services are modified. Linux build NOT RUN.
 
 ## 1.3.6 UPDATE
 
