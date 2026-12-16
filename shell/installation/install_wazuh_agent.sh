@@ -14,7 +14,7 @@ log_start
 #               optionally build pinned source into /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.3.0
+# Version     : 1.3.1
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--method package|source] [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
@@ -32,8 +32,9 @@ log_start
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.3.0"
+SCRIPT_VERSION="1.3.1"
 INSTALL_METHOD=package
+SOURCE_DEPS=source
 AGENT_NAME=""
 TOKEN_FILE=""
 DEFAULT_TOKEN_FILE="/root/.config/tsl3/wazuh-enrollment.token"
@@ -63,7 +64,8 @@ fail() {
 # Arguments   : none
 # Returns     : 0
 show_help() {
-    echo_message "Usage: bash install_wazuh_agent.sh [--method package|source] [--token-file PATH] [--yes] [--dry-run]"
+    echo_message "Usage: bash install_wazuh_agent.sh [--method package|source] [--source-deps source|prebuilt] [--token-file PATH] [--yes] [--dry-run]"
+    echo_message "Source mode defaults to locally built dependencies (slower, avoids incompatible prebuilt archives); --source-deps prebuilt opts into vendor prebuilt libraries."
     echo_message "Options: --token-file PATH; -y/--yes; --dry-run; -h/--help; -V/--version"
     echo_message "Token: use a root-owned regular file (400/600), or WAZUH_ENROLLMENT_TOKEN in the environment. Never pass the token as an argument."
     echo_message "File content is data, never sourced. Do not store tokens in Git. Use short-lived, limited-use enrollment tokens."
@@ -84,6 +86,9 @@ show_help() {
 parse_args() {
     while (( $# )); do
         case "$1" in
+            --source-deps)
+                [[ $# -ge 2 && ( "$2" == source || "$2" == prebuilt ) ]] || fail "Use --source-deps source or --source-deps prebuilt." 2
+                SOURCE_DEPS="$2"; shift 2 ;;
             --method)
                 [[ $# -ge 2 && ( "$2" == package || "$2" == source ) ]] || fail "Use --method package or --method source." 2
                 INSTALL_METHOD="$2"; shift 2 ;;
@@ -205,7 +210,7 @@ prepare_build() {
             libselinux-devel zlib-devel pcre2-devel || fail "Build dependency installation failed."
     fi
     local binary
-    for binary in git python3 gcc g++ make cmake; do
+    for binary in git python3 gcc g++ make cmake ld head; do
         check_binary "$binary" || fail "Missing build dependency: ${binary}" 3
     done
 }
@@ -217,7 +222,7 @@ prepare_build() {
 download_source() {
     git init -q "$SOURCE_DIR" || fail "Cannot initialize source workspace."
     git -C "$SOURCE_DIR" -c http.sslVerify=true -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 \
-        fetch --depth=1 https://github.com/wazuh/wazuh.git "$SOURCE_COMMIT" || fail "Cannot fetch pinned RC3 source. No package fallback is safe for OSSEC coexistence."
+        fetch --depth=1 https://github.com/wazuh/wazuh.git "$SOURCE_COMMIT" || fail "Cannot fetch pinned RC3 source. For proxy CONNECT errors inspect HTTPS_PROXY/ALL_PROXY and Git http.proxy locally; request an approved working proxy route. No automatic proxy bypass or package fallback."
     [[ "$(git -C "$SOURCE_DIR" rev-parse FETCH_HEAD)" == "$SOURCE_COMMIT" ]] || fail "Source commit mismatch."
     git -C "$SOURCE_DIR" checkout -q --detach FETCH_HEAD || fail "Cannot check out RC3 source."
     python3 - "$SOURCE_DIR/VERSION.json" <<'PY' || fail "Source is not Wazuh 5.0.0 RC3."
@@ -233,8 +238,10 @@ PY
 # Arguments   : none
 # Returns     : 0 or exits with code 1
 install_agent() {
-    local result
+    local result external_src_only=yes
+    if [[ "$SOURCE_DEPS" == prebuilt ]]; then external_src_only=no; fi
     echo_info "Building RC3 in ${INSTALL_DIR}; this may take several minutes."
+    echo_info "Source dependencies: ${SOURCE_DEPS}; compiler/linker: $(gcc -dumpversion) / $(ld --version | head -n 1)"
     # Explicit preloads skip discovery/migration of /var/ossec. Never permit directory deletion.
     cat > "$SOURCE_DIR/etc/preloaded-vars.conf" <<'VARS' || fail "Cannot stage installer options."
 USER_LANGUAGE="en"
@@ -253,7 +260,10 @@ VARS
     (
         cd "$SOURCE_DIR" || exit 1
         unset INSTALL_TOKEN
+        # EXTERNAL_SRC_ONLY is the vendor Makefile's supported switch. Set it for
+        # both dependency acquisition and build through the installer's environment.
         env -i PATH="$PATH" HOME=/root USER_DIR="$INSTALL_DIR" THREADS=2 \
+            EXTERNAL_SRC_ONLY="$external_src_only" \
             sh ./install.sh < /dev/null
     ) || fail "Source installation failed; partial /opt/wazuh is retained for inspection, not automatically removed."
     [[ -x "$INSTALL_DIR/bin/wazuh-agent-auth" && -f "$INSTALL_DIR/etc/ossec.conf" ]] || fail "Source install did not produce the expected agent files."
@@ -342,7 +352,7 @@ main() {
         if [[ "$INSTALL_METHOD" == package ]]; then
             echo_notice "[DRY-RUN] Download fixed official RC3 RPM/DEB over HTTPS; install with ${PACKAGE_MANAGER} into /var/ossec using private token and hostname; enable/start wazuh-agent. No GCC."
         else
-            echo_notice "[DRY-RUN] Install build dependencies; fetch pinned RC3 source; build into /opt/wazuh; enroll via private stdin; enable/start wazuh-agent. OSSEC paths/services are not installation targets; active response starts disabled."
+            echo_notice "[DRY-RUN] Install build dependencies; fetch pinned RC3 source; dependencies=${SOURCE_DEPS}; build into /opt/wazuh; enroll via private stdin; enable/start wazuh-agent. OSSEC paths/services are not installation targets; active response starts disabled."
         fi
         return 0
     fi

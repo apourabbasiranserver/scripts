@@ -1,4 +1,14 @@
-# install_wazuh_agent 1.3.0 audit
+# install_wazuh_agent 1.3.1 audit
+
+## 1.3.1 UPDATE
+
+Source mode now defaults to `EXTERNAL_SRC_ONLY=yes` in the vendor installer's
+environment, avoiding prebuilt external archives incompatible with older linkers
+(reported cJSON `.debug_info` decompression failures). `--source-deps prebuilt`
+opts back into vendor prebuilt dependencies. This costs additional compilation
+time and still requires a sufficiently recent compiler/CMake/toolchain. Proxy
+CONNECT errors now have a specific diagnostic; proxy settings are not bypassed
+or exposed. Real builds on the affected hosts have NOT been verified.
 
 ## 1.3.0 UPDATE (supersedes source-only descriptions below)
 
