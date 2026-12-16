@@ -14,7 +14,7 @@ log_start
 #               Debian/Ubuntu or RHEL-compatible Linux from pinned source in /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.2.0
+# Version     : 1.2.1
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
@@ -32,7 +32,7 @@ log_start
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.2.1"
 AGENT_NAME=""
 TOKEN_FILE=""
 DEFAULT_TOKEN_FILE="/root/.config/tsl3/wazuh-enrollment.token"
@@ -160,6 +160,8 @@ validate_host() {
 # Returns     : 0 or exits with code 2/4
 read_token() {
     local metadata size owner mode
+    # ASCII byte checks must not depend on the server's locale or loader helpers.
+    local LC_ALL=C
     if [[ -n "$TOKEN_FILE" ]]; then
         [[ -z "$INSTALL_TOKEN" ]] || fail "Choose either --token-file or the environment, not both." 2
         [[ "$TOKEN_FILE" == /* && "$TOKEN_FILE" != *'/../'* && "$TOKEN_FILE" != */.. ]] || fail "Token file must be an absolute path without traversal." 2
@@ -170,10 +172,12 @@ read_token() {
         [[ "$size" -gt 0 && "$size" -le 65536 ]] || fail "Token file is empty or exceeds 64 KiB." 2
         INSTALL_TOKEN=$(< "$TOKEN_FILE")
     fi
-    # Allow opaque printable tokens; the vendor installer validates the token format.
-    if [[ ${#INSTALL_TOKEN} -gt 65536 ]] || ! check_regex "$INSTALL_TOKEN" '^[!-~]+$'; then
-        fail "Provide a nonempty, single-line enrollment token through a protected file or environment." 2
-    fi
+    [[ -n "$INSTALL_TOKEN" ]] || fail "Enrollment token is empty after reading the selected source." 2
+    [[ ${#INSTALL_TOKEN} -le 65536 ]] || fail "Enrollment token exceeds 64 KiB." 2
+    [[ "$INSTALL_TOKEN" != *$'\n'* ]] || fail "Enrollment token contains multiple lines; provide only the token value." 2
+    [[ "$INSTALL_TOKEN" != *$'\r'* ]] || fail "Enrollment token contains CR characters; save the token file with Unix line endings." 2
+    # Allow opaque printable ASCII without spaces; vendor enrollment validates its format.
+    [[ "$INSTALL_TOKEN" != *[!\!-\~]* ]] || fail "Enrollment token contains whitespace or non-ASCII/control characters." 2
 }
 
 # Function    : prepare_build
