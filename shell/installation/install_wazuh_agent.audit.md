@@ -1,4 +1,14 @@
-# install_wazuh_agent 1.3.5 audit
+# install_wazuh_agent 1.3.6 audit
+
+## 1.3.6 UPDATE
+
+Add the conditional GNU GCC 8 `stdc++fs` link dependency to `sysinfo` in the
+pinned data_provider CMake file. The reported 72% failure in sysinfo_test_tool
+was not covered by the previous sync-protocol-only fix. PUBLIC linkage covers
+the shared library and propagates the dependency to its consumers. Preserve
+the NPM and sync protocol patches; do not disable inventory or test tools.
+The transformation rejects an unexpected target shape and is idempotent.
+GCC 9+ and non-GNU compilers are unchanged. Linux integration NOT RUN.
 
 ## 1.3.5 UPDATE
 

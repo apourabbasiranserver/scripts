@@ -14,7 +14,7 @@ log_start
 #               optionally build pinned source into /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.3.5
+# Version     : 1.3.6
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--method package|source] [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
@@ -32,7 +32,7 @@ log_start
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.3.5"
+SCRIPT_VERSION="1.3.6"
 INSTALL_METHOD=package
 SOURCE_DEPS=source
 AGENT_NAME=""
@@ -243,6 +243,7 @@ with open(sys.argv[1], encoding='utf-8') as stream:
 sys.exit(0 if version.get('version') == '5.0.0' and version.get('stage') == 'rc3' else 1)
 PY
     patch_gcc8_filesystem
+    patch_sysinfo_gcc8_filesystem
     patch_npm_template
 }
 
@@ -294,6 +295,37 @@ endif()
 path.write_text(text)
 PY
     echo_info "Applied conditional GCC 8 stdc++fs link fix to sync_protocol (including consumers)."
+}
+
+# Function    : patch_sysinfo_gcc8_filesystem
+# Description : Add the GCC 8 filesystem link dependency to sysinfo and its consumers.
+# Arguments   : none
+# Returns     : 0 or exits if the expected pinned target cannot be found
+patch_sysinfo_gcc8_filesystem() {
+    python3 - "$SOURCE_DIR/src/data_provider/CMakeLists.txt" <<'PY' || fail "Cannot apply GCC 8 sysinfo filesystem compatibility fix."
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+marker = '# TSL3: GCC 8 filesystem compatibility for sysinfo'
+if marker in text:
+    sys.exit(0)
+needle = 'target_link_libraries(sysinfo PRIVATE wazuhext FilesystemWrapper FileIO)'
+if text.count(needle) != 1:
+    sys.exit('Unexpected sysinfo target shape')
+addition = '''
+
+# TSL3: GCC 8 filesystem compatibility for sysinfo
+# PUBLIC propagates the dependency to test tools and other consumers.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "8"
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "9")
+  target_link_libraries(sysinfo PUBLIC stdc++fs)
+endif()
+'''
+path.write_text(text.replace(needle, needle + addition))
+PY
+    echo_info "Applied conditional GCC 8 stdc++fs link fix to sysinfo (including consumers)."
 }
 
 # Function    : install_agent
