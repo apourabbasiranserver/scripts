@@ -1,4 +1,14 @@
-# install_wazuh_agent 1.3.7 audit
+# install_wazuh_agent 1.3.8 audit
+
+## 1.3.8 UPDATE
+
+On RPM systems, reuse an existing working python3 >= 3.6 with json/pathlib.
+Otherwise request the /usr/bin/python3 file provider rather than the literal
+python3 package name (EL8 may name it python36). Revalidate the interpreter after
+dependency installation. Do not reset/enable modules, bypass modular filtering,
+or change repositories. Dependency transaction errors now point to the actual
+package-manager output rather than implying every failure is libstdc++-static.
+Real EL8 provider resolution and Linux installation NOT RUN.
 
 ## 1.3.7 UPDATE
 

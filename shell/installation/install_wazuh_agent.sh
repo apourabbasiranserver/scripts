@@ -14,7 +14,7 @@ log_start
 #               optionally build pinned source into /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.3.7
+# Version     : 1.3.8
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--method package|source] [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
@@ -32,7 +32,7 @@ log_start
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.3.7"
+SCRIPT_VERSION="1.3.8"
 INSTALL_METHOD=package
 SOURCE_DEPS=source
 AGENT_NAME=""
@@ -199,20 +199,28 @@ read_token() {
 # Arguments   : none
 # Returns     : 0
 prepare_build() {
+    local -a python_packages=()
     if [[ "$OS_FAMILY" == deb ]]; then
         apt-get update || fail "Cannot refresh build dependency metadata."
         DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake git python3 \
             autoconf automake libtool pkg-config curl ca-certificates libssl-dev libsystemd-dev \
             libcap-dev libselinux1-dev libudev-dev zlib1g-dev libpcre2-dev || fail "Build dependency installation failed."
     else
-        "$PACKAGE_MANAGER" install -y gcc gcc-c++ make cmake git python3 autoconf automake libtool \
+        # EL8 may provide python3 through a package named python36. Resolve the
+        # executable provider instead of requiring the literal package name.
+        if ! python3 -c 'import sys, json, pathlib; sys.exit(0 if sys.version_info >= (3, 6) else 1)' >/dev/null 2>&1; then
+            python_packages=(/usr/bin/python3)
+        fi
+        "$PACKAGE_MANAGER" install -y gcc gcc-c++ make cmake git "${python_packages[@]}" autoconf automake libtool \
             pkgconf-pkg-config curl ca-certificates openssl-devel systemd-devel libcap-devel \
-            libselinux-devel zlib-devel pcre2-devel libstdc++-static || fail "Build dependency installation failed. Static C++ runtime (libstdc++-static) must be available from approved OS repositories."
+            libselinux-devel zlib-devel pcre2-devel libstdc++-static || fail "Build dependency installation failed; inspect the package-manager error above. Python 3 and libstdc++-static must be available from approved OS repositories; no module/repository changes were attempted."
     fi
     local binary compiler archive
     for binary in git python3 gcc g++ c++ make cmake ld head env; do
         check_binary "$binary" || fail "Missing build dependency: ${binary}" 3
     done
+    python3 -c 'import sys, json, pathlib; sys.exit(0 if sys.version_info >= (3, 6) else 1)' \
+        || fail "A working Python 3.6+ with json/pathlib is required; inspect the installed interpreter and approved OS repositories." 3
     # Flatbuffers uses static C++/GCC runtimes even for its compiler sanity test.
     # Link (but do not execute) a small program before downloading/building Wazuh.
     printf '#include <iostream>\nint main() { std::cout << "ok"; return 0; }\n' > "$WORK_DIR/toolchain-check.cpp" || fail "Cannot stage compiler check."
