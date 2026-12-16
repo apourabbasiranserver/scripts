@@ -1,4 +1,12 @@
-# install_wazuh_agent 1.3.1 audit
+# install_wazuh_agent 1.3.2 audit
+
+## 1.3.2 UPDATE
+
+RPM source-build prerequisites include `libstdc++-static`: Flatbuffers links its
+compiler checks with `-static-libstdc++ -static-libgcc`. Before fetching Wazuh,
+both OS families now compile/link (without executing) a small C++ program with
+these flags in the private workspace. No repository is enabled automatically
+when the static runtime package is unavailable. Linux integration NOT RUN.
 
 ## 1.3.1 UPDATE
 
