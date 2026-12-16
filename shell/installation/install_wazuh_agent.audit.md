@@ -1,4 +1,26 @@
-# install_wazuh_agent 1.2.0 audit
+# install_wazuh_agent 1.3.0 audit
+
+## 1.3.0 UPDATE (supersedes source-only descriptions below)
+
+- Package mode is now default: fixed RC3 official staging RPM/DEB, installed via
+  apt-get or dnf/yum into `/var/ossec`. `--method source` preserves the pinned
+  source workflow in `/opt/wazuh`. No custom package is built.
+- Package mode refuses an existing `/var/ossec`; both modes refuse existing
+  `/opt/wazuh`, installed Wazuh agent packages and existing Wazuh units.
+- No automatic fallback after package failure: a failed package transaction can
+  leave files, enrollment or services behind. Source mode must be explicitly selected.
+- RPM requires an official-key signature and digest verification, and local
+  package signature checks are explicitly enabled. DEB relies on verified HTTPS
+  and metadata inspection, NOT a pinned digest or independent signature. Neither
+  package path currently uses the Git mirror. Post-install control revision must
+  be `rc3`; metadata checks alone do not authenticate a DEB prerelease stage.
+- Package deployment receives token and hostname in a private child environment;
+  package output is suppressed. Package scripts may start services during the
+  transaction; the final explicit service commands are not the only possible start.
+- Package automatic upgrade policy is unchanged; no Wazuh repository is added.
+- 1.3.0: Bash syntax, ShellCheck and diff checks pass. Mock parser/preview checks
+  pass. Real apt/dnf/yum transactions, signatures, enrollment and coexistence have
+  NOT been tested. Earlier source-only test results below are historical.
 
 ## AUDIT STATUS
 

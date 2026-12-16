@@ -10,13 +10,13 @@ log_start
 
 # ==========================================================
 # Script      : install_wazuh_agent
-# Description : Install the fixed Wazuh 5.0.0 RC3 x86_64 agent on
-#               Debian/Ubuntu or RHEL-compatible Linux from pinned source in /opt/wazuh.
+# Description : Install Wazuh RC3 via apt/dnf/yum by default;
+#               optionally build pinned source into /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.2.1
+# Version     : 1.3.0
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
-#               [--yes] [--dry-run] [-h] [-V]
+#               [--method package|source] [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
 #               -y, --yes          Confirm build dependencies, installation and service changes.
 #               --dry-run          Preview without installing or reading secrets.
@@ -26,13 +26,14 @@ log_start
 #               coreutils, grep, apt-get/dpkg-query or dnf/yum/rpm.
 #               A Wazuh 5.x manager compatible with the installed agent.
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
-# Files       : /opt/wazuh; /etc/systemd/system/wazuh-agent.service.
-#               Existing OSSEC paths/services are not installation targets.
+# Files       : Package: /var/ossec; source: /opt/wazuh.
+#               Package mode refuses existing /var/ossec.
 # ==========================================================
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.2.1"
+SCRIPT_VERSION="1.3.0"
+INSTALL_METHOD=package
 AGENT_NAME=""
 TOKEN_FILE=""
 DEFAULT_TOKEN_FILE="/root/.config/tsl3/wazuh-enrollment.token"
@@ -62,15 +63,16 @@ fail() {
 # Arguments   : none
 # Returns     : 0
 show_help() {
-    echo_message "Usage: bash install_wazuh_agent.sh [--token-file PATH] [--yes] [--dry-run]"
+    echo_message "Usage: bash install_wazuh_agent.sh [--method package|source] [--token-file PATH] [--yes] [--dry-run]"
     echo_message "Options: --token-file PATH; -y/--yes; --dry-run; -h/--help; -V/--version"
     echo_message "Token: use a root-owned regular file (400/600), or WAZUH_ENROLLMENT_TOKEN in the environment. Never pass the token as an argument."
     echo_message "File content is data, never sourced. Do not store tokens in Git. Use short-lived, limited-use enrollment tokens."
     echo_message "Default token file: ${DEFAULT_TOKEN_FILE}; used when neither --token-file nor an environment token is supplied."
-    echo_message "Builds RC3 from pinned official Git commit ${SOURCE_COMMIT} into ${INSTALL_DIR}. Agent name comes from hostname."
-    echo_message "Existing /var/ossec is allowed; OSSEC files/services are not modified. Coexistence still needs host testing."
+    echo_message "Default: --method package installs fixed RC3 artifacts with apt/dnf/yum into /var/ossec; no compiler."
+    echo_message "Optional: --method source builds official commit ${SOURCE_COMMIT} into /opt/wazuh. Agent name comes from hostname."
+    echo_message "Existing /var/ossec blocks package mode; use source mode for a separate path. Coexistence needs host testing."
     echo_message "Only fresh Wazuh installs are supported. Existing Wazuh directories/services are never overwritten. systemd is required."
-    echo_message "Installs build dependencies from OS repositories; no Wazuh repository or RPM/DEB fallback is used."
+    echo_message "No Wazuh repository is added. Source mode installs build dependencies. No automatic cross-method fallback after failures."
     echo_message "The source token file is retained; remove/revoke it yourself when no longer needed."
     echo_message "--dry-run does not read or require a token. Loader logging/reporting still occurs. Use --yes for non-interactive execution."
 }
@@ -82,6 +84,9 @@ show_help() {
 parse_args() {
     while (( $# )); do
         case "$1" in
+            --method)
+                [[ $# -ge 2 && ( "$2" == package || "$2" == source ) ]] || fail "Use --method package or --method source." 2
+                INSTALL_METHOD="$2"; shift 2 ;;
             --token-file)
                 [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || fail "Missing option value." 2
                 TOKEN_FILE="$2"
@@ -93,6 +98,7 @@ parse_args() {
             *) fail "Unsupported option. Use --help; tokens must not be passed as arguments." 2 ;;
         esac
     done
+    if [[ "$INSTALL_METHOD" == package ]]; then INSTALL_DIR=/var/ossec; else INSTALL_DIR=/opt/wazuh; fi
     if [[ -z "$TOKEN_FILE" && -z "$INSTALL_TOKEN" ]]; then
         TOKEN_FILE="$DEFAULT_TOKEN_FILE"
     fi
@@ -144,6 +150,9 @@ validate_host() {
         if rpm -q wazuh-agent >/dev/null 2>&1; then fail "An agent is already installed; refusing to change it."; fi
     fi
     [[ ! -e /opt/wazuh && ! -L /opt/wazuh ]] || fail "Existing /opt/wazuh detected; refusing a second installation or automatic migration."
+    if [[ "$INSTALL_METHOD" == package && ( -e /var/ossec || -L /var/ossec ) ]]; then
+        fail "Package mode targets /var/ossec, which already exists. Preserve OSSEC: use --method source for /opt/wazuh."
+    fi
     [[ ! -L /opt ]] || fail "Refusing a symlinked /opt installation parent." 4
     for unit in wazuh-agent.service wazuh-manager.service; do
         installed=$(systemctl show "$unit" -p LoadState --value 2>/dev/null)
@@ -270,6 +279,55 @@ PY
     install -o root -g root -m 644 "$WORK_DIR/wazuh-agent.service" /etc/systemd/system/wazuh-agent.service || fail "Cannot install agent service."
 }
 
+# Function    : install_package
+# Description : Download fixed RC3 over HTTPS and install locally using the OS package manager.
+# Arguments   : none
+# Returns     : 0 or exits; never falls back after a package transaction
+install_package() {
+    local name url path metadata result
+    if [[ "$OS_FAMILY" == deb ]]; then
+        check_binary dpkg-deb || fail "Missing dpkg-deb." 3
+        name=wazuh-agent_5.0.0-rc3_amd64.deb
+        url="https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-agent/${name}"
+    else
+        name=wazuh-agent-5.0.0-rc3.x86_64.rpm
+        url="https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/${name}"
+        # Import the official signing key; do not disable the system's signature checks.
+        curl -fLsS --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 \
+            https://packages.wazuh.com/key/GPG-KEY-WAZUH -o "$WORK_DIR/wazuh.asc" || fail "Signing key download failed."
+        rpm --import "$WORK_DIR/wazuh.asc" || fail "Cannot import Wazuh signing key."
+    fi
+    path="$WORK_DIR/$name"
+    echo_info "Downloading fixed RC3 artifact: ${name}"
+    curl -fLsS --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 600 \
+        "$url" -o "$path" || fail "RC3 package download failed; no install attempted. You may rerun with --method source."
+    if [[ "$OS_FAMILY" == deb ]]; then
+        metadata=$(dpkg-deb -f "$path" Package Architecture Version) || fail "Cannot inspect DEB."
+        [[ "$metadata" == *'Package: wazuh-agent'* && "$metadata" == *'Architecture: amd64'* && "$metadata" == *'Version: 5.0.0'* ]] || fail "Unexpected DEB metadata."
+        apt-get update || fail "APT refresh failed."
+    else
+        metadata=$(rpm -qp --qf '%{NAME} %{ARCH} %{VERSION} %{RELEASE}' "$path" 2>/dev/null) || fail "Cannot inspect RPM."
+        [[ "$metadata" == 'wazuh-agent x86_64 5.0.0 1' ]] || fail "Unexpected RPM metadata."
+        metadata=$(LC_ALL=C rpm -Kv "$path" 2>&1) || fail "RPM signature/digest verification failed."
+        [[ "$metadata" == *'Signature'*': OK'* && "$metadata" != *NOKEY* && "$metadata" != *'NOT OK'* ]] || fail "RPM has no verifiable signature."
+    fi
+    echo_info "Installing with ${PACKAGE_MANAGER}; deployment output is suppressed to protect the token."
+    (
+        export WAZUH_ENROLLMENT_TOKEN="$INSTALL_TOKEN" WAZUH_AGENT_NAME="$AGENT_NAME"
+        if [[ "$OS_FAMILY" == deb ]]; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get install -y "$path"
+        else
+            "$PACKAGE_MANAGER" --setopt=localpkg_gpgcheck=1 install -y "$path"
+        fi
+    ) >/dev/null 2>&1
+    result=$?
+    unset INSTALL_TOKEN
+    [[ "$result" == 0 ]] || fail "Package transaction failed; inspect package/service state privately. No automatic source fallback or rollback."
+    [[ -x "$INSTALL_DIR/bin/wazuh-control" ]] || fail "Installed agent control binary missing."
+    [[ "$("$INSTALL_DIR/bin/wazuh-control" info -r)" == rc3 ]] || fail "Installed revision is not RC3; inspect package state before continuing."
+}
+
 # Function    : main
 # Description : Validate, confirm, install and verify agent connectivity with a bounded wait.
 # Arguments   : script arguments
@@ -278,11 +336,14 @@ main() {
     local answer attempt
     parse_args "$@"
     validate_host
-    echo_info "RC3 source: ${SOURCE_COMMIT}; directory: ${INSTALL_DIR}; agent name: ${AGENT_NAME}"
+    echo_info "Method: ${INSTALL_METHOD}; RC3 directory: ${INSTALL_DIR}; agent name: ${AGENT_NAME}"
     if [[ "$TSL3_DRY_RUN" == true ]]; then
         unset INSTALL_TOKEN
-        echo_notice "[DRY-RUN] Install build dependencies; fetch pinned official Git source; build with USER_DIR=/opt/wazuh; set hostname identity; enroll via private stdin; enable/start wazuh-agent.service."
-        echo_notice "[DRY-RUN] /var/ossec and ossec-hids services are not checked, stopped, removed or used as installation targets. Active response starts disabled."
+        if [[ "$INSTALL_METHOD" == package ]]; then
+            echo_notice "[DRY-RUN] Download fixed official RC3 RPM/DEB over HTTPS; install with ${PACKAGE_MANAGER} into /var/ossec using private token and hostname; enable/start wazuh-agent. No GCC."
+        else
+            echo_notice "[DRY-RUN] Install build dependencies; fetch pinned RC3 source; build into /opt/wazuh; enroll via private stdin; enable/start wazuh-agent. OSSEC paths/services are not installation targets; active response starts disabled."
+        fi
         return 0
     fi
     # A persistent lock file is intentional: deleting it could allow concurrent installers.
@@ -293,7 +354,7 @@ main() {
     validate_host
     read_token
     if [[ "$CONFIRM_INSTALL" != true ]]; then
-        echo_notice "Build RC3 into /opt/wazuh, install build dependencies and enable/start wazuh-agent? Type yes."
+        echo_notice "Install RC3 using method ${INSTALL_METHOD} into ${INSTALL_DIR} and enable/start wazuh-agent? Type yes."
         read -r answer < /dev/tty || fail "No terminal available; use --yes." 2
         [[ "$answer" == yes ]] || fail "Installation cancelled." 2
     fi
@@ -304,9 +365,13 @@ main() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    prepare_build
-    download_source
-    install_agent
+    if [[ "$INSTALL_METHOD" == package ]]; then
+        install_package
+    else
+        prepare_build
+        download_source
+        install_agent
+    fi
     run_or_dry systemctl daemon-reload || fail "systemd reload failed."
     run_or_dry systemctl enable wazuh-agent || fail "Cannot enable wazuh-agent."
     run_or_dry systemctl start wazuh-agent || fail "Cannot start wazuh-agent."
@@ -318,7 +383,7 @@ main() {
         fi
         sleep 5 || fail "Connectivity wait interrupted."
     done
-    fail "Agent did not connect within 60 seconds. Inspect /opt/wazuh/logs/ossec.log locally and verify token validity, unique name, manager compatibility and connectivity."
+    fail "Agent did not connect within 60 seconds. Inspect ${INSTALL_DIR}/logs/ossec.log locally and verify token validity, unique name, manager compatibility and connectivity."
 }
 
 main "$@"
