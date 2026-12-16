@@ -1,4 +1,4 @@
-# install_wazuh_agent 1.1.0 audit
+# install_wazuh_agent 1.2.0 audit
 
 ## AUDIT STATUS
 
@@ -6,35 +6,44 @@ REVIEW — Linux integration tests and live enrollment have not been run.
 
 ## SUMMARY
 
-- Installs only the selected RC3 x86_64/amd64 artifact, not a repository candidate.
+- Builds official Wazuh RC3 into `/opt/wazuh` using the vendor `install.sh`.
 - Reads the agent name from `hostname`; does not accept an override.
 - Reads the token from `/root/.config/tsl3/wazuh-enrollment.token` by default.
-- Tries official staging first, then the loader's `fetch_file` mirror.
-- Verifies a pinned SHA-256 for both sources before inspecting/installing the package.
-- Refuses existing `/opt/wazuh`, `/var/ossec`, and installed agent packages.
+- Fetches commit `d474bba8f861e9f290fb032625ef4ad96898525a` over verified HTTPS
+  and checks both Git object identity and `VERSION.json` (`5.0.0`, `rc3`).
+- Allows `/var/ossec`; does not stop or target OSSEC services. Refuses existing
+  `/opt/wazuh`, Wazuh agent packages and Wazuh agent/manager service definitions.
+- Disables vendor service registration and active response; installs the vendor
+  systemd template with `/opt/wazuh` substituted after successful enrollment.
+- RPM/DEB mirror fallback was removed: those packages target `/var/ossec`.
 
 ## LOADER COMPLIANCE / HEADER
 
 Uses the official bootstrap, identity, logging, root/binary/OS/regex helpers,
-`fetch_file`, dry-run helper, and chained EXIT reporting. Author: a.pourabbas.
+dry-run-aware service commands and chained EXIT reporting. Author: a.pourabbas.
 
 ## SECURITY / INPUT VALIDATION / LOGGING
 
-Tokens are not command arguments and package output is suppressed. Token files
+Tokens are not command arguments; enrollment uses stdin and its output is suppressed. Token files
 must be root-owned, regular, non-symlink files with mode 400 or 600 and a bounded
 single-line value. Environment credentials remain visible to privileged process
 inspection; this does not protect secrets against root. The source token file is
 retained. Loader logs/reports remain enabled, including during dry-run.
 
-Package digests pin the bytes retrieved over HTTPS from the official staging
-host; they are not a claim that a separate publisher signature was verified.
-The fallback must contain byte-identical files. No signature checks are disabled.
+Git commit pinning is not a claim of independent publisher signature verification.
+The source build downloads additional vendor dependencies. This is not a fully
+reproducible/offline build. The vendor installer runs in a cleared environment,
+without the enrollment token. A localhost placeholder endpoint is replaced by
+`wazuh-agent-auth` using the token's manager. The configured enrollment name is
+explicitly set from the validated server hostname before enrollment.
 
 ## ERROR HANDLING / DEPENDENCIES
 
 Checks critical command statuses, uses standard exit codes, a private temporary
 workspace, an exclusive installation lock, and signal/EXIT cleanup. No Wazuh
-repository is added. APT packages are held; RPM upgrade policy is unchanged.
+repository is added. OS build dependencies are installed. Failed/partial installs
+are retained for inspection; reruns refuse overlaying them. Source-built Wazuh is
+not managed or held by APT/RPM. Compilation is limited to two jobs.
 
 ## SHELLCHECK
 
@@ -42,27 +51,27 @@ ShellCheck 0.11.0: `shellcheck -x shell/installation/install_wazuh_agent.sh` cle
 
 ## PRACTICAL TESTS
 
-Tests below used Git Bash on Windows and mocked loader/network/package commands.
+Tests below used Git Bash on Windows and mocked network/host commands.
 They are unit checks, not proof of a successful Linux installation.
 
 | Test | Expected / actual | Exit | Terminal / log | Status |
 | --- | --- | --- | --- | --- |
 | `bash -n` | Valid Bash syntax | 0 | No diagnostics / N/A | PASS |
-| `--help`, `--version` with mock loader | Usage and 1.1.0 | 0 | Correct output / N/A | PASS |
 | Removed `--agent-name` option | Usage error | 2 | Safe error / N/A | PASS |
-| Default token selection | Protected default path selected | 0 | No secret printed / N/A | PASS |
-| OS-family package selection | Fixed DEB/RPM filenames | 0 | N/A / N/A | PASS |
-| Official download succeeds | Mirror not called | 0 | Mock messages / N/A | PASS |
-| Official network failure | Mirror called | 0 | Mock messages / N/A | PASS |
-| Official checksum mismatch | Mirror called | 0 | Mock messages / N/A | PASS |
-| Mirror checksum mismatch | Stop before install | 1 | Safe error / N/A | PASS |
-| DEB identity/architecture | Accept wazuh-agent amd64 | 0 | Mock messages / N/A | PASS |
+| `-y` and default token selection | Confirmation/default path selected | 0 | No secret printed / N/A | PASS |
+| Invalid token | Rejected before enrollment | 1 | Suppressed / N/A | PASS |
+| Full main preview with mocked host | No token read or build invoked | 0 | Mock messages / N/A | PASS |
+| Wrong source commit | Rejected before checkout | 1 | Suppressed / N/A | PASS |
+| Static coexistence guards | No OSSEC path refusal/package fallback; deletion/service takeover disabled | 0 | N/A / N/A | PASS |
 | Root/permissions, real dry-run, missing binaries | Linux environment required | N/A | N/A | NOT RUN |
-| RPM/DEB installation, repeats, concurrency, connectivity | Disposable systemd hosts required | N/A | N/A | NOT RUN |
+| Source compilation, repeats, concurrency, connectivity, OSSEC coexistence | Disposable systemd hosts required | N/A | N/A | NOT RUN |
 | Remote execution and real log/report verification | Linux environment required | N/A | N/A | NOT RUN |
 
 ## RECOMMENDED ACTIONS
 
 Test on disposable Debian/Ubuntu and RHEL-compatible systemd hosts, including
-token permissions, both download paths, pre-existing source installation,
-service startup, and actual RC3 manager enrollment before production rollout.
+token permissions, compiler/CMake compatibility, dependency downloads, existing
+Wazuh refusal, unchanged OSSEC files/services, service startup, SELinux behavior
+for `/opt/wazuh`, and actual RC3 manager enrollment before production rollout.
+Separate paths do not prove simultaneous operation; duplicate collectors/scans
+may increase resource usage. OSSEC and Wazuh remain privileged host software.

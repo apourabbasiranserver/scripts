@@ -11,35 +11,34 @@ log_start
 # ==========================================================
 # Script      : install_wazuh_agent
 # Description : Install the fixed Wazuh 5.0.0 RC3 x86_64 agent on
-#               Debian/Ubuntu or RHEL-compatible Linux using a private token.
+#               Debian/Ubuntu or RHEL-compatible Linux from pinned source in /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.1.0
+# Version     : 1.2.0
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
-#               --yes              Confirm package installation and service changes.
+#               -y, --yes          Confirm build dependencies, installation and service changes.
 #               --dry-run          Preview without installing or reading secrets.
 #               -h, --help         Show usage and security notes.
 #               -V, --version      Show script version.
 # Requires    : root, Bash, curl, CA certificates, systemd, flock,
-#               coreutils, grep, apt-get/dpkg-query/dpkg-deb or dnf/yum/rpm.
+#               coreutils, grep, apt-get/dpkg-query or dnf/yum/rpm.
 #               A Wazuh 5.x manager compatible with the installed agent.
 # Exit codes  : 0 OK, 1 error, 2 usage, 3 dependency, 4 permission
-# Files       : wazuh-agent-5.0.0-rc3.x86_64.rpm or
-#               wazuh-agent_5.0.0-rc3_amd64.deb (fallback mirror).
+# Files       : /opt/wazuh; /etc/systemd/system/wazuh-agent.service.
+#               Existing OSSEC paths/services are not installation targets.
 # ==========================================================
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 AGENT_NAME=""
 TOKEN_FILE=""
 DEFAULT_TOKEN_FILE="/root/.config/tsl3/wazuh-enrollment.token"
-PACKAGE_NAME=""
-PACKAGE_URL=""
-PACKAGE_SHA256=""
-PACKAGE_PATH=""
+INSTALL_DIR="/opt/wazuh"
+SOURCE_COMMIT="d474bba8f861e9f290fb032625ef4ad96898525a"
+SOURCE_DIR=""
 INSTALL_TOKEN="${WAZUH_ENROLLMENT_TOKEN:-}"
 export -n INSTALL_TOKEN
 unset WAZUH_ENROLLMENT_TOKEN WAZUH_AGENT_NAME
@@ -64,14 +63,14 @@ fail() {
 # Returns     : 0
 show_help() {
     echo_message "Usage: bash install_wazuh_agent.sh [--token-file PATH] [--yes] [--dry-run]"
-    echo_message "Options: --token-file PATH; --yes; --dry-run; -h/--help; -V/--version"
+    echo_message "Options: --token-file PATH; -y/--yes; --dry-run; -h/--help; -V/--version"
     echo_message "Token: use a root-owned regular file (400/600), or WAZUH_ENROLLMENT_TOKEN in the environment. Never pass the token as an argument."
     echo_message "File content is data, never sourced. Do not store tokens in Git. Use short-lived, limited-use enrollment tokens."
     echo_message "Default token file: ${DEFAULT_TOKEN_FILE}; used when neither --token-file nor an environment token is supplied."
-    echo_message "Installs only the fixed RC3 x86_64/amd64 package. Agent name is always read from the server hostname."
-    echo_message "Download priority: official staging URL, then the TSL3 files mirror; both must match the pinned SHA-256."
-    echo_message "Only fresh installs are supported. Existing agents/configuration are never overwritten. systemd is required."
-    echo_message "No Wazuh repository is added. APT agent upgrades are held; RPM automatic-upgrade policy is not changed."
+    echo_message "Builds RC3 from pinned official Git commit ${SOURCE_COMMIT} into ${INSTALL_DIR}. Agent name comes from hostname."
+    echo_message "Existing /var/ossec is allowed; OSSEC files/services are not modified. Coexistence still needs host testing."
+    echo_message "Only fresh Wazuh installs are supported. Existing Wazuh directories/services are never overwritten. systemd is required."
+    echo_message "Installs build dependencies from OS repositories; no Wazuh repository or RPM/DEB fallback is used."
     echo_message "The source token file is retained; remove/revoke it yourself when no longer needed."
     echo_message "--dry-run does not read or require a token. Loader logging/reporting still occurs. Use --yes for non-interactive execution."
 }
@@ -87,7 +86,7 @@ parse_args() {
                 [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || fail "Missing option value." 2
                 TOKEN_FILE="$2"
                 shift 2 ;;
-            --yes) CONFIRM_INSTALL=true; shift ;;
+            -y|--yes) CONFIRM_INSTALL=true; shift ;;
             --dry-run) TSL3_DRY_RUN=true; shift ;;
             -h|--help) TSL3_SKIP_REPORT=true; show_help; exit 0 ;;
             -V|--version) TSL3_SKIP_REPORT=true; echo_message "$SCRIPT_VERSION"; exit 0 ;;
@@ -100,15 +99,14 @@ parse_args() {
 }
 
 # Function    : cleanup
-# Description : Remove the downloaded package and preserve loader reporting.
+# Description : Remove only this run's private source workspace; preserve loader reporting.
 # Arguments   : $1 - original exit code
-# Returns     : Exits with the original code unless repository cleanup fails
+# Returns     : Exits with the original code unless cleanup fails
 cleanup() {
     local code="$1"
     unset INSTALL_TOKEN WAZUH_ENROLLMENT_TOKEN
-    if [[ -n "$WORK_DIR" ]]; then
-        run_or_dry rm -f -- "$PACKAGE_PATH" || code=1
-        run_or_dry rmdir -- "$WORK_DIR" || code=1
+    if [[ "$WORK_DIR" == /var/tmp/tsl3-wazuh-source.* && -d "$WORK_DIR" && ! -L "$WORK_DIR" ]]; then
+        rm -rf -- "$WORK_DIR" || code=1
     fi
     # EXIT is handled here so that cleanup failures reach the official loader trap.
     trap - EXIT
@@ -121,9 +119,9 @@ cleanup() {
 # Arguments   : none
 # Returns     : 0 or exits with a standard code
 validate_host() {
-    local binary distro installed
+    local binary distro installed unit
     require_root || exit 4
-    for binary in curl systemctl flock stat hostname grep mktemp rm rmdir sleep uname sha256sum; do
+    for binary in curl systemctl flock stat hostname grep mktemp rm sleep uname sed install; do
         check_binary "$binary" || fail "Missing dependency: ${binary}" 3
     done
     [[ -d /run/systemd/system ]] || fail "A running systemd host is required." 3
@@ -138,17 +136,19 @@ validate_host() {
     esac
     check_binary "$PACKAGE_MANAGER" || fail "Required package manager is missing." 3
     if [[ "$OS_FAMILY" == deb ]]; then
-        for binary in dpkg-query apt-mark dpkg-deb; do
-            check_binary "$binary" || fail "Missing dependency: ${binary}" 3
-        done
+        check_binary dpkg-query || fail "Missing dependency: dpkg-query" 3
         installed=$(dpkg-query -W -f='${Status}' wazuh-agent 2>/dev/null)
         [[ "$installed" != *installed* ]] || fail "An agent is already installed; upgrades/re-enrollment require a separate procedure."
     else
         check_binary rpm || fail "Missing rpm." 3
         if rpm -q wazuh-agent >/dev/null 2>&1; then fail "An agent is already installed; refusing to change it."; fi
     fi
-    [[ ! -e /var/ossec && ! -L /var/ossec ]] || fail "Existing /var/ossec detected; refusing to overwrite an installation."
     [[ ! -e /opt/wazuh && ! -L /opt/wazuh ]] || fail "Existing /opt/wazuh detected; refusing a second installation or automatic migration."
+    [[ ! -L /opt ]] || fail "Refusing a symlinked /opt installation parent." 4
+    for unit in wazuh-agent.service wazuh-manager.service; do
+        installed=$(systemctl show "$unit" -p LoadState --value 2>/dev/null)
+        [[ "$installed" == not-found ]] || fail "Existing or uninspectable ${unit}; refusing service takeover."
+    done
     AGENT_NAME=$(hostname) || fail "Cannot read the server hostname."
     check_regex "$AGENT_NAME" '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$' || fail "Invalid agent name (1-128 letters, digits, dots, underscores or hyphens)." 2
     echo_info "Detected OS: ${distro}; package manager: ${PACKAGE_MANAGER}; agent: ${AGENT_NAME}"
@@ -176,83 +176,94 @@ read_token() {
     fi
 }
 
-# Function    : select_package
-# Description : Select the fixed RC3 package for the detected OS family.
+# Function    : prepare_build
+# Description : Install source-build prerequisites without adding a Wazuh repository.
 # Arguments   : none
 # Returns     : 0
-select_package() {
+prepare_build() {
     if [[ "$OS_FAMILY" == deb ]]; then
-        PACKAGE_NAME="wazuh-agent_5.0.0-rc3_amd64.deb"
-        PACKAGE_URL="https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/apt/pool/main/w/wazuh-agent/${PACKAGE_NAME}"
-        PACKAGE_SHA256="PENDING_DEB_HASH"
+        apt-get update || fail "Cannot refresh build dependency metadata."
+        DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake git python3 \
+            autoconf automake libtool pkg-config curl ca-certificates libssl-dev libsystemd-dev \
+            libcap-dev libselinux1-dev libudev-dev zlib1g-dev libpcre2-dev || fail "Build dependency installation failed."
     else
-        PACKAGE_NAME="wazuh-agent-5.0.0-rc3.x86_64.rpm"
-        PACKAGE_URL="https://packages-staging.xdrsiem.wazuh.info/pre-release/5.x/yum/${PACKAGE_NAME}"
-        PACKAGE_SHA256="PENDING_RPM_HASH"
+        "$PACKAGE_MANAGER" install -y gcc gcc-c++ make cmake git python3 autoconf automake libtool \
+            pkgconf-pkg-config curl ca-certificates openssl-devel systemd-devel libcap-devel \
+            libselinux-devel zlib-devel pcre2-devel || fail "Build dependency installation failed."
     fi
+    local binary
+    for binary in git python3 gcc g++ make cmake; do
+        check_binary "$binary" || fail "Missing build dependency: ${binary}" 3
+    done
 }
 
-# Function    : verify_download
-# Description : Compare the downloaded bytes with the independently pinned package digest.
-# Arguments   : none
-# Returns     : 0 on matching SHA-256, nonzero otherwise
-verify_download() {
-    local digest
-    digest=$(sha256sum -- "$PACKAGE_PATH") || return 1
-    [[ "${digest%% *}" == "$PACKAGE_SHA256" ]]
-}
-
-# Function    : download_package
-# Description : Try official staging first, then the loader mirror; reject untrusted bytes.
+# Function    : download_source
+# Description : Fetch only the fixed official RC3 commit and verify its version metadata.
 # Arguments   : none
 # Returns     : 0 or exits with code 1
-download_package() {
-    local metadata
-    echo_info "Downloading the fixed RC3 package from official staging."
-    if curl -fLsS --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 300 \
-        -o "$PACKAGE_PATH" "$PACKAGE_URL" && verify_download; then
-        echo_success "Official package SHA-256 verified."
-    else
-        echo_warning "Official download failed or checksum mismatched; trying the TSL3 files mirror."
-        fetch_file "$PACKAGE_NAME" "$PACKAGE_PATH" "$PACKAGE_SHA256" || fail "Fallback download failed or checksum mismatched."
-        verify_download || fail "Fallback package checksum verification failed."
-    fi
-    if [[ "$OS_FAMILY" == deb ]]; then
-        metadata=$(dpkg-deb -f "$PACKAGE_PATH" Package Architecture) || fail "Cannot read DEB metadata."
-        [[ "$metadata" == $'Package: wazuh-agent\nArchitecture: amd64' ]] || fail "Unexpected DEB package identity or architecture."
-    else
-        metadata=$(rpm -qp --qf '%{NAME} %{ARCH}' "$PACKAGE_PATH" 2>/dev/null) || fail "Cannot read RPM metadata."
-        [[ "$metadata" == 'wazuh-agent x86_64' ]] || fail "Unexpected RPM package identity or architecture."
-    fi
+download_source() {
+    git init -q "$SOURCE_DIR" || fail "Cannot initialize source workspace."
+    git -C "$SOURCE_DIR" -c http.sslVerify=true -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 \
+        fetch --depth=1 https://github.com/wazuh/wazuh.git "$SOURCE_COMMIT" || fail "Cannot fetch pinned RC3 source. No package fallback is safe for OSSEC coexistence."
+    [[ "$(git -C "$SOURCE_DIR" rev-parse FETCH_HEAD)" == "$SOURCE_COMMIT" ]] || fail "Source commit mismatch."
+    git -C "$SOURCE_DIR" checkout -q --detach FETCH_HEAD || fail "Cannot check out RC3 source."
+    python3 - "$SOURCE_DIR/VERSION.json" <<'PY' || fail "Source is not Wazuh 5.0.0 RC3."
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as stream:
+    version = json.load(stream)
+sys.exit(0 if version.get('version') == '5.0.0' and version.get('stage') == 'rc3' else 1)
+PY
 }
 
 # Function    : install_agent
-# Description : Expose token only to the package installation subprocess, never command arguments/output.
+# Description : Build into /opt/wazuh, set hostname identity, enroll privately, register isolated service.
 # Arguments   : none
 # Returns     : 0 or exits with code 1
 install_agent() {
     local result
-    if [[ "$TSL3_DRY_RUN" == true ]]; then
-        echo_notice "[DRY-RUN] Install the exact selected agent package using private deployment credentials."
-        return 0
-    fi
-    echo_info "Installing Wazuh agent; package output is suppressed to protect deployment credentials."
-    # Do not use env TOKEN=... or run_or_dry with the token as an argument.
+    echo_info "Building RC3 in ${INSTALL_DIR}; this may take several minutes."
+    # Explicit preloads skip discovery/migration of /var/ossec. Never permit directory deletion.
+    cat > "$SOURCE_DIR/etc/preloaded-vars.conf" <<'VARS' || fail "Cannot stage installer options."
+USER_LANGUAGE="en"
+USER_INSTALL_TYPE="agent"
+USER_DIR="/opt/wazuh"
+USER_CLEANINSTALL="y"
+USER_DELETE_DIR="n"
+USER_REGISTER_SERVICE="n"
+USER_AUTO_START="n"
+USER_AGENT_MANAGER_IP="127.0.0.1"
+USER_ENABLE_ACTIVE_RESPONSE="n"
+USER_CA_STORE="n"
+VARS
+    # No credential is exported to the build or vendor installer. Enrollment later
+    # replaces the temporary localhost endpoint using the token's manager address.
     (
-        export WAZUH_ENROLLMENT_TOKEN="$INSTALL_TOKEN" WAZUH_AGENT_NAME="$AGENT_NAME"
-        if [[ "$OS_FAMILY" == deb ]]; then
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get install -y "$PACKAGE_PATH"
-        else
-            "$PACKAGE_MANAGER" install -y "$PACKAGE_PATH"
-        fi
-    ) >/dev/null 2>&1
+        cd "$SOURCE_DIR" || exit 1
+        unset INSTALL_TOKEN
+        env -i PATH="$PATH" HOME=/root USER_DIR="$INSTALL_DIR" THREADS=2 \
+            sh ./install.sh < /dev/null
+    ) || fail "Source installation failed; partial /opt/wazuh is retained for inspection, not automatically removed."
+    [[ -x "$INSTALL_DIR/bin/wazuh-agent-auth" && -f "$INSTALL_DIR/etc/ossec.conf" ]] || fail "Source install did not produce the expected agent files."
+    [[ "$("$INSTALL_DIR/bin/wazuh-control" info -r)" == rc3 ]] || fail "Installed revision is not RC3."
+    # The name was validated as XML-safe ASCII in validate_host. Change only our new config.
+    python3 - "$INSTALL_DIR/etc/ossec.conf" "$AGENT_NAME" <<'PY' || fail "Cannot configure hostname identity."
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+if text.count('</agent>') != 1 or '<enrollment>' in text:
+    sys.exit('Unexpected fresh agent configuration')
+text = text.replace('</agent>', '<enrollment><agent_name>' + sys.argv[2] + '</agent_name></enrollment>\n  </agent>')
+path.write_text(text)
+PY
+    echo_info "Enrolling using private standard input; enrollment output is suppressed."
+    "$INSTALL_DIR/bin/wazuh-agent-auth" <<< "$INSTALL_TOKEN" >/dev/null 2>&1
     result=$?
     unset INSTALL_TOKEN
-    [[ "$result" == 0 ]] || fail "Agent installation failed. Package output was suppressed; inspect package state locally without sharing credentials."
-    if [[ "$OS_FAMILY" == deb ]]; then
-        run_or_dry apt-mark hold wazuh-agent || fail "Cannot hold the agent package; prevent automatic upgrades manually."
-    fi
+    [[ "$result" == 0 ]] || fail "Enrollment failed (exit ${result}); inspect /opt/wazuh/logs/ossec.log privately. Installation retained; OSSEC was not stopped."
+    sed "s|WAZUH_HOME_TMP|${INSTALL_DIR}|g" "$SOURCE_DIR/src/init/templates/wazuh-agent.service" \
+        > "$WORK_DIR/wazuh-agent.service" || fail "Cannot render agent service."
+    install -o root -g root -m 644 "$WORK_DIR/wazuh-agent.service" /etc/systemd/system/wazuh-agent.service || fail "Cannot install agent service."
 }
 
 # Function    : main
@@ -263,11 +274,11 @@ main() {
     local answer attempt
     parse_args "$@"
     validate_host
-    select_package
-    echo_info "Fixed RC3 package: ${PACKAGE_NAME}; agent name: ${AGENT_NAME}"
+    echo_info "RC3 source: ${SOURCE_COMMIT}; directory: ${INSTALL_DIR}; agent name: ${AGENT_NAME}"
     if [[ "$TSL3_DRY_RUN" == true ]]; then
         unset INSTALL_TOKEN
-        run_or_dry echo_info "Would download ${PACKAGE_URL}; fallback: ${TSL3_FILES_URL}/${PACKAGE_NAME}; verify pinned SHA-256; install the local package with a private token; enable/start the service."
+        echo_notice "[DRY-RUN] Install build dependencies; fetch pinned official Git source; build with USER_DIR=/opt/wazuh; set hostname identity; enroll via private stdin; enable/start wazuh-agent.service."
+        echo_notice "[DRY-RUN] /var/ossec and ossec-hids services are not checked, stopped, removed or used as installation targets. Active response starts disabled."
         return 0
     fi
     # A persistent lock file is intentional: deleting it could allow concurrent installers.
@@ -278,31 +289,32 @@ main() {
     validate_host
     read_token
     if [[ "$CONFIRM_INSTALL" != true ]]; then
-        echo_notice "Install ${PACKAGE_NAME} and enable/start its service? Type yes."
+        echo_notice "Build RC3 into /opt/wazuh, install build dependencies and enable/start wazuh-agent? Type yes."
         read -r answer < /dev/tty || fail "No terminal available; use --yes." 2
         [[ "$answer" == yes ]] || fail "Installation cancelled." 2
     fi
     umask 077
-    WORK_DIR=$(mktemp -d "${TSL3_TMP_DIR}/${SCRIPT_NAME}.XXXXXX") || fail "Cannot create private workspace."
-    PACKAGE_PATH="${WORK_DIR}/${PACKAGE_NAME}"
+    WORK_DIR=$(mktemp -d /var/tmp/tsl3-wazuh-source.XXXXXX) || fail "Cannot create private workspace."
+    SOURCE_DIR="${WORK_DIR}/source"
     trap 'cleanup $?' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    download_package
+    prepare_build
+    download_source
     install_agent
     run_or_dry systemctl daemon-reload || fail "systemd reload failed."
     run_or_dry systemctl enable wazuh-agent || fail "Cannot enable wazuh-agent."
     run_or_dry systemctl start wazuh-agent || fail "Cannot start wazuh-agent."
     echo_info "Waiting up to 60 seconds for enrollment and connectivity."
     for (( attempt=0; attempt<12; attempt++ )); do
-        if systemctl is-active --quiet wazuh-agent && grep -Eq "^status='connected'" /var/ossec/var/run/wazuh-agentd.state 2>/dev/null; then
+        if systemctl is-active --quiet wazuh-agent && grep -Eq "^status='connected'" "$INSTALL_DIR/var/run/wazuh-agentd.state" 2>/dev/null; then
             echo_success "Wazuh agent is running and connected."
             return 0
         fi
         sleep 5 || fail "Connectivity wait interrupted."
     done
-    fail "Agent did not connect within 60 seconds. Inspect /var/ossec/logs/ossec.log locally and verify token validity, unique name, manager compatibility and connectivity."
+    fail "Agent did not connect within 60 seconds. Inspect /opt/wazuh/logs/ossec.log locally and verify token validity, unique name, manager compatibility and connectivity."
 }
 
 main "$@"
