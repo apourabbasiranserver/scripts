@@ -1,4 +1,14 @@
-# install_wazuh_agent 1.3.3 audit
+# install_wazuh_agent 1.3.4 audit
+
+## 1.3.4 UPDATE
+
+After verifying the pinned source commit/version, apply a narrowly scoped local
+CMake compatibility patch: link `agent_sync_protocol` PUBLIC to `stdc++fs` only
+for GNU C++ versions 8.x. Consumers (including sync_protocol_test_tool) inherit
+the filesystem link dependency. GCC 9+ and non-GNU compilers are unchanged.
+Source is now pinned upstream plus this documented local build patch, not an
+unmodified checkout. Patch rejects an unexpected target shape and is idempotent.
+Actual linking on GCC 8 Linux hosts has NOT been tested.
 
 ## 1.3.3 UPDATE
 

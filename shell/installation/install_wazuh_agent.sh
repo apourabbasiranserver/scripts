@@ -14,7 +14,7 @@ log_start
 #               optionally build pinned source into /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.3.3
+# Version     : 1.3.4
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--method package|source] [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
@@ -32,7 +32,7 @@ log_start
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.3.3"
+SCRIPT_VERSION="1.3.4"
 INSTALL_METHOD=package
 SOURCE_DEPS=source
 AGENT_NAME=""
@@ -242,6 +242,36 @@ with open(sys.argv[1], encoding='utf-8') as stream:
     version = json.load(stream)
 sys.exit(0 if version.get('version') == '5.0.0' and version.get('stage') == 'rc3' else 1)
 PY
+    patch_gcc8_filesystem
+}
+
+# Function    : patch_gcc8_filesystem
+# Description : Add the missing GCC 8 filesystem link dependency to the pinned source target.
+# Arguments   : none
+# Returns     : 0 or exits if the expected pinned CMake target cannot be found
+patch_gcc8_filesystem() {
+    python3 - "$SOURCE_DIR/src/shared_modules/sync_protocol/CMakeLists.txt" <<'PY' || fail "Cannot apply GCC 8 filesystem compatibility fix."
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+text = path.read_text()
+marker = '# TSL3: GCC 8 filesystem compatibility'
+if marker in text:
+    sys.exit(0)
+if 'add_library(\n  agent_sync_protocol SHARED' not in text:
+    sys.exit('Unexpected sync_protocol CMake target')
+text += '''
+# TSL3: GCC 8 filesystem compatibility
+# PUBLIC propagates the link library to consumers, including the test tool.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "8"
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "9")
+  target_link_libraries(agent_sync_protocol PUBLIC stdc++fs)
+endif()
+'''
+path.write_text(text)
+PY
+    echo_info "Applied conditional GCC 8 stdc++fs link fix to sync_protocol (including consumers)."
 }
 
 # Function    : install_agent
