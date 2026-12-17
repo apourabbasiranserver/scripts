@@ -1,4 +1,16 @@
-# install_wazuh_agent 1.3.8 audit
+# install_wazuh_agent 1.3.9 audit
+
+## 1.3.9 UPDATE
+
+Source mode probes execution of a copied native `true` binary inside a private
+workspace before installing dependencies or fetching source. Try /var/tmp first,
+then /root if execution is denied (e.g. noexec); fail if both probes fail. Do not
+change mounts, SELinux, or other security policy. Package mode retains /var/tmp
+without requiring execution. Install destination remains /opt/wazuh. Cleanup
+accepts only the two fixed private-workspace prefixes, with a non-symlink check;
+EXIT/signal cleanup traps are installed before workspace selection. Retain all
+1.3.8 fixes. Real Linux noexec/build integration NOT RUN. A successful native
+probe does not guarantee all interpreters or build commands are policy-permitted.
 
 ## 1.3.8 UPDATE
 

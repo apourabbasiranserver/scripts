@@ -14,7 +14,7 @@ log_start
 #               optionally build pinned source into /opt/wazuh.
 # Team        : Tech Support L3
 # Author      : a.pourabbas
-# Version     : 1.3.8
+# Version     : 1.3.9
 # Usage       : bash install_wazuh_agent.sh [--token-file PATH]
 #               [--method package|source] [--yes] [--dry-run] [-h] [-V]
 # Options     : --token-file PATH  Root-owned token file, mode 400/600.
@@ -32,7 +32,7 @@ log_start
 
 # Disable tracing before touching credentials, including inherited environment values.
 set +x
-SCRIPT_VERSION="1.3.8"
+SCRIPT_VERSION="1.3.9"
 INSTALL_METHOD=package
 SOURCE_DEPS=source
 AGENT_NAME=""
@@ -116,13 +116,41 @@ parse_args() {
 cleanup() {
     local code="$1"
     unset INSTALL_TOKEN WAZUH_ENROLLMENT_TOKEN
-    if [[ "$WORK_DIR" == /var/tmp/tsl3-wazuh-source.* && -d "$WORK_DIR" && ! -L "$WORK_DIR" ]]; then
+    if [[ ( "$WORK_DIR" == /var/tmp/tsl3-wazuh-source.* || "$WORK_DIR" == /root/tsl3-wazuh-source.* ) && -d "$WORK_DIR" && ! -L "$WORK_DIR" ]]; then
         rm -rf -- "$WORK_DIR" || code=1
     fi
     # EXIT is handled here so that cleanup failures reach the official loader trap.
     trap - EXIT
     log_end "$code"
     exit "$code"
+}
+
+# Function    : prepare_workspace
+# Description : Select a private workspace permitting native execution for source builds.
+# Arguments   : none
+# Returns     : 0 or exits; never changes mount flags or security policy
+prepare_workspace() {
+    local base probe_source
+    if [[ "$INSTALL_METHOD" == package ]]; then
+        WORK_DIR=$(mktemp -d /var/tmp/tsl3-wazuh-source.XXXXXX) || fail "Cannot create private workspace."
+        SOURCE_DIR="${WORK_DIR}/source"
+        return
+    fi
+    probe_source=$(type -P true) || fail "Cannot locate native execution probe." 3
+    for base in /var/tmp /root; do
+        WORK_DIR=$(mktemp -d "${base}/tsl3-wazuh-source.XXXXXX") || fail "Cannot create private workspace in ${base}."
+        if install -m 700 "$probe_source" "$WORK_DIR/exec-check" \
+            && "$WORK_DIR/exec-check" >/dev/null 2>&1; then
+            rm -f -- "$WORK_DIR/exec-check" || fail "Cannot remove execution probe."
+            SOURCE_DIR="${WORK_DIR}/source"
+            echo_info "Executable source workspace selected: ${WORK_DIR}"
+            return
+        fi
+        echo_warning "Execution probe failed in ${base} (possible noexec or security policy); mount/security settings are unchanged."
+        rm -rf -- "$WORK_DIR" || fail "Cannot remove rejected private workspace."
+        WORK_DIR=""
+    done
+    fail "Neither /var/tmp nor /root permits the source execution probe. Inspect mount flags and security policy; no build was started." 3
 }
 
 # Function    : validate_host
@@ -472,12 +500,11 @@ main() {
         [[ "$answer" == yes ]] || fail "Installation cancelled." 2
     fi
     umask 077
-    WORK_DIR=$(mktemp -d /var/tmp/tsl3-wazuh-source.XXXXXX) || fail "Cannot create private workspace."
-    SOURCE_DIR="${WORK_DIR}/source"
     trap 'cleanup $?' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
+    prepare_workspace
     if [[ "$INSTALL_METHOD" == package ]]; then
         install_package
     else
