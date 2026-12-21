@@ -15,7 +15,7 @@
 #               types the confirmation phrase. -DryRun and -WhatIf always prevent DNS writes.
 # Team        : Tech Support L3
 # Author      : Ar.hosseini
-# Version     : 1.1.0
+# Version     : 1.1.1
 # Date        : 2026-12-21
 # Usage       : .\Migrate-WH031-DnsRecords.ps1 [-Mode Audit|Apply|Rollback] [-ApprovedCsv <file>]
 #               [-ChangeRun <directory>] [-OutputRoot <directory>] [-Commit] [-DryRun]
@@ -51,7 +51,7 @@ param(
 )
 
 $SCRIPT_NAME = 'Migrate-WH031-DnsRecords'
-$SCRIPT_VERSION = '1.1.0'
+$SCRIPT_VERSION = '1.1.1'
 $LOADER_URL = 'https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.ps1'
 # Pin the reviewed Windows loader content (UTF-8 text, LF). Update only after reviewing loader changes.
 $LOADER_SHA256 = '135a98a068d72b3e22e4f70bd1848233c2219d35b6c33e3237fc178d5e586cf2'
@@ -194,7 +194,8 @@ function Get-Snapshot {
         if ($z.ZoneType -in 'Forwarder','Cache') { $why.Add('NoAuthoritativeRecordSet'); continue }
         try {
             $scopes = @('')
-            if (-not $auto -and $name -ne '.' -and $z.ZoneType -eq 'Primary') {
+            # Read default records for reverse/system zones, but do not query unsupported scopes.
+            if (-not $auto -and -not $why.Contains('SystemOrReverse') -and $z.ZoneType -eq 'Primary') {
                 if (@(Get-DnsServerQueryResolutionPolicy -ZoneName $name | Where-Object IsEnabled).Count) { $why.Add('ZoneQueryPolicy') }
                 $scopes += @(Get-DnsServerZoneScope -ZoneName $name | ForEach-Object {
                     $label = [string]$_.ZoneScope
