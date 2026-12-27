@@ -3,7 +3,7 @@
 # ==========================================================
 # Tech Support L3 - Loader Library (loader.sh)
 # Team    : Tech Support L3
-# Version : 1.1.0
+# Version : 1.1.1
 # Location: https://git.greenweb.ir/tsl3/scripts/-/raw/main/lib/loader.sh
 # Purpose : Shared logging, helpers and error handling for
 #           all TSL3 Bash scripts. Load it right after the
@@ -462,8 +462,24 @@ check_uptime() {
     echo "${days}d ${hours}h ${minutes}m"
 }
 
+# Function    : is_cloudlinux
+# Description : Detects legacy CloudLinux and CloudLinux Subsystem Mode.
+# Arguments   : none
+# Returns     : 0 if CloudLinux is detected, 1 otherwise
 is_cloudlinux() {
-    [[ $(get_os_distro) == "cloudlinux" ]]
+    local os
+
+    case "$(get_os_distro)" in
+        cloudlinux) return 0 ;;
+        almalinux) ;;
+        *) return 1 ;;
+    esac
+
+    # Subsystem Mode leaves os-release as AlmaLinux. Require the CloudLinux
+    # release package as well: cldetect can infer its OS name from AlmaLinux alone.
+    rpm -q cloudlinux-release >/dev/null 2>&1 || return 1
+    os=$(cldetect --detect-os 2>/dev/null) || return 1
+    [[ "$os" =~ ^CloudLinux[[:blank:]]+[0-9]+(\.[0-9]+)*$ ]]
 }
 
 check_regex() {
