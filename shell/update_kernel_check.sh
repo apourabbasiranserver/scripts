@@ -59,6 +59,11 @@ RUNNING_KERNEL=""
 DEFAULT_KERNEL=""
 LATEST_KERNEL=""
 REBOOT_NEEDED=false
+DNF_DISABLED_REPOS=(
+    --disablerepo='alt-nodejs*'
+    --disablerepo='alt-python*'
+    --disablerepo='alt-ruby*'
+)
 INSTALLED_KERNELS=()
 ISSUES=()
 WARNINGS=()
@@ -467,12 +472,12 @@ run_update() {
     if [[ "$PKG_MGR" == "dnf" ]]; then
         check_kernel_excludes
         echo_info "Refreshing metadata and checking for updates"
-        list=$(dnf -q check-update --refresh 2>>"$OUT_FILE")
+        list=$(dnf "${DNF_DISABLED_REPOS[@]}" -q check-update --refresh 2>>"$OUT_FILE")
         rc=$?
         if (( rc != 0 && rc != 100 )) && [[ "$FIX_RPMDB" == true ]] && rpmdb_error_detected; then
             if repair_rpmdb; then
                 echo_info "Retrying the update check after the rpm database repair"
-                list=$(dnf -q check-update --refresh 2>>"$OUT_FILE")
+                list=$(dnf "${DNF_DISABLED_REPOS[@]}" -q check-update --refresh 2>>"$OUT_FILE")
                 rc=$?
             fi
         fi
@@ -488,7 +493,7 @@ run_update() {
             if (( total > 0 )); then
                 echo_info "Packages to update: ${total}"
             fi
-            run_with_progress "$total" dnf -y upgrade
+            run_with_progress "$total" dnf "${DNF_DISABLED_REPOS[@]}" -y upgrade
             rc=$?
         fi
     else
