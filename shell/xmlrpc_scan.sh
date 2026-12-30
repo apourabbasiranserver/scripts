@@ -17,7 +17,7 @@ set -Eeuo pipefail
 
 MIN_VERSION="4.11.8"
 ONLY_USER=""
-OUTPUT_FILE="/root/phpxmlrpc_scan_$(date +%F_%H%M%S).html"
+OUTPUT_FILE="/root/phpxmlrpc_scan.html"
 MAP_FILE=""
 PANEL=""
 COUNT_VULN=0
