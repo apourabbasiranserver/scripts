@@ -17,7 +17,7 @@ set -Eeuo pipefail
 
 MIN_VERSION="4.11.8"
 ONLY_USER=""
-OUTPUT_FILE="/root/phpxmlrpc_scan.csv"
+OUTPUT_FILE="/var/www/html/phpxmlrpc_scan.csv"
 MAP_FILE=""
 PANEL=""
 COUNT_VULN=0
@@ -49,7 +49,7 @@ USAGE column:
 
 Examples:
   bash phpxmlrpc_scan.sh
-  bash phpxmlrpc_scan.sh --user=john --output=/root/john.csv
+  bash phpxmlrpc_scan.sh --user=john --output=/var/www/html/john.csv
 HELP
 }
 
