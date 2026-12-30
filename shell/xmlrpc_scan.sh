@@ -7,23 +7,28 @@ log_start
 # Description   : Read-only scan for phpxmlrpc copies on DirectAdmin/cPanel
 #                 servers (CVE-2026-160850, fixed in 4.11.8)
 # Author        : Iman
-# Version       : 1.1.0
+# Version       : 3.2.0
 # Date          : 2026-12-30
-# Inputs        : --user=NAME (optional), --output=FILE (optional), -h|--help
-# Outputs       : Colored terminal report, CSV file, Loader log
+# Inputs        : --user=NAME, --output=FILE, --all (all optional), -h|--help
+# Outputs       : Colored terminal report, HTML report (also copied to /var/www/html), Loader log
 # ==============================================================================
 
 set -Eeuo pipefail
 
 MIN_VERSION="4.11.8"
 ONLY_USER=""
-OUTPUT_FILE="/var/www/html/phpxmlrpc_scan.csv"
+OUTPUT_FILE="/root/phpxmlrpc_scan_$(date +%F_%H%M%S).html"
 MAP_FILE=""
 PANEL=""
 COUNT_VULN=0
 COUNT_SAFE=0
 COUNT_UNKNOWN=0
 declare -A VULN_COMPONENTS=()
+declare -A CALLER_CACHE=()
+SHOW_ALL=0
+COUNT_HIDDEN=0
+WEB_ROOT="/var/www/html"
+CALLER=""
 
 # Function    : show_help
 # Description : Print usage information
@@ -32,24 +37,23 @@ declare -A VULN_COMPONENTS=()
 show_help() {
     cat <<'HELP'
 phpxmlrpc_scan.sh
-Find phpxmlrpc copies per site and flag versions older than 4.11.8.
+Report sites that run phpxmlrpc older than 4.11.8 AND call its Wrapper API.
 
 Usage:
   bash phpxmlrpc_scan.sh [options]
 
 Options:
   --user=NAME      Scan a single hosting account.
-  --output=FILE    Absolute path of the CSV report.
+  --output=FILE    Absolute path of the HTML report.
+  --all            Also list safe copies and old copies without Wrapper calls.
   -h, --help       Show this help message.
 
-USAGE column:
-  WRAPPER          Application code references the vulnerable Wrapper API.
-  REFERENCED       Application code references the library.
-  NO_REF           No reference found near the library.
+The caller column is the first application file that references the Wrapper.
 
 Examples:
   bash phpxmlrpc_scan.sh
-  bash phpxmlrpc_scan.sh --user=john --output=/var/www/html/john.csv
+  bash phpxmlrpc_scan.sh --user=john --output=/root/john.html
+  bash phpxmlrpc_scan.sh --all
 HELP
 }
 
@@ -145,39 +149,63 @@ is_vulnerable() {
     [[ "$lowest" == "$base" ]]
 }
 
-# Function    : search_code
-# Description : Search application PHP files, excluding the library itself
-# Arguments   : $1 - Application root, $2 - Library root, $3 - Regex
-# Returns     : 0 if a match exists, 1 otherwise
-search_code() {
-    local hit
-    hit=$(find "$1" \( -path "$2/src" -o -path "$2/lib/Exception" -o -path "$2/demo" -o -path "$2/debugger" \
-        -o -name 'xmlrpc*.inc' -o -name 'xmlrpc*.inc.php' -o -path '*/vendor/phpxmlrpc' -o -path '*/vendor/composer' -o -path '*/node_modules' \) -prune \
-        -o -type f \( -name '*.php' -o -name '*.inc' \) -size -2M -print0 2>/dev/null |
-        xargs -0 -r grep -lE -- "$3" 2>/dev/null | head -n1) || true
-    [[ -n "$hit" ]]
+# Function    : is_library_file
+# Description : Check whether a file belongs to a phpxmlrpc copy itself
+# Arguments   : $1 - File path
+# Returns     : 0 if library file, 1 otherwise
+is_library_file() {
+    local file="$1" dir root
+    case "${file##*/}" in
+        xmlrpc*.inc | xmlrpc*.inc.php) return 0 ;;
+    esac
+    [[ "$file" == */vendor/phpxmlrpc/* || -f "${file%/*}/PhpXmlRpc.php" ]] && return 0
+    for dir in debugger demo demos tests; do
+        [[ "$file" == */"$dir"/* ]] || continue
+        root="${file%/"$dir"/*}"
+        [[ -f "$root/src/PhpXmlRpc.php" || -f "$root/lib/xmlrpc.inc" ]] && return 0
+    done
+    return 1
 }
 
-# Function    : detect_usage
-# Description : Classify how the surrounding application uses the library
-# Arguments   : $1 - Library root directory, $2 - Account home directory
-# Returns     : Prints WRAPPER, REFERENCED or NO_REF
-detect_usage() {
-    local lib_root="$1" home="$2" app_root
-    if [[ "$lib_root" == */vendor/* ]]; then
-        app_root="${lib_root%/vendor/*}"
-    else
-        app_root="${lib_root%/*}"
+# Function    : get_site_root
+# Description : Resolve the directory of the site that contains a library copy
+# Arguments   : $1 - Library file, $2 - Account home directory
+# Returns     : Prints the directory to search
+get_site_root() {
+    local file="$1" home="$2" root=""
+    if [[ "$file" == */wp-content/* ]]; then
+        root="${file%%/wp-content/*}"
+    elif [[ "$PANEL" == "directadmin" && "$file" == "$home"/domains/*/* ]]; then
+        root="${file#"$home"/domains/}"
+        root="$home/domains/${root%%/*}"
+    elif [[ "$PANEL" == "cpanel" ]]; then
+        root=$(P="$file" awk -F'\t' '
+            index(ENVIRON["P"], $1 "/") == 1 && length($1) > len { len = length($1); r = $1 }
+            END { printf "%s", r }' "$MAP_FILE")
     fi
-    # Never search above the account home
-    [[ "$app_root/" == "$home/"* ]] || app_root="$home"
-    if search_code "$app_root" "$lib_root" 'wrapXmlrpc(Server|Method)|wrap_xmlrpc_(server|method)|PhpXmlRpc\\Wrapper'; then
-        printf 'WRAPPER'
-    elif search_code "$app_root" "$lib_root" 'PhpXmlRpc\\|xmlrpcs?\.inc|new[[:space:]]+xmlrpc(_client|msg|val|_server)'; then
-        printf 'REFERENCED'
-    else
-        printf 'NO_REF'
+    printf '%s' "${root:-$home}"
+}
+
+# Function    : find_wrapper_caller
+# Description : Set CALLER to the first application file using the Wrapper
+# Arguments   : $1 - Site root
+# Returns     : 0 (CALLER is empty when nothing is found)
+find_wrapper_caller() {
+    local root="$1" hit
+    local pattern='wrapXmlrpc(Server|Method)|buildWrapMethodSource|buildClientWrapperCode|wrap_xmlrpc_(server|method)|build_remote_method_wrapper_code|PhpXmlRpc\\(Wrapper|\{[^}]*Wrapper)'
+    if [[ -n "${CALLER_CACHE[$root]+set}" ]]; then
+        CALLER="${CALLER_CACHE[$root]}"
+        return 0
     fi
+    CALLER=""
+    while IFS= read -r -d '' hit; do
+        if ! is_library_file "$hit"; then
+            CALLER="$hit"
+            break
+        fi
+    done < <(find "$root" -type f \( -name '*.php' -o -name '*.inc' \) -size -2M -print0 2>/dev/null |
+        xargs -0 -r grep -lZE -- "$pattern" 2>/dev/null)
+    CALLER_CACHE[$root]="$CALLER"
 }
 
 # Function    : get_component
@@ -214,12 +242,122 @@ show_component_summary() {
     done
 }
 
+# Function    : html_escape
+# Description : Escape text for safe use inside HTML
+# Arguments   : $1 - Text
+# Returns     : Prints the escaped text
+html_escape() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
+        -e 's/"/\&quot;/g' -e "s/'/\&#39;/g"
+}
+
+# Function    : write_html_header
+# Description : Create the report file and open the table
+# Arguments   : None
+# Returns     : 0 on success, 1 on write failure
+write_html_header() {
+    local host
+    host=$(html_escape "$(hostname)")
+    (
+        umask 077
+        set -o noclobber
+        cat >"$OUTPUT_FILE" <<HTML
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>phpxmlrpc scan - $host</title>
+<style>
+body { font-family: sans-serif; margin: 24px; background: #fff; color: #222; }
+.wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { border: 1px solid #bbb; padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: #333; color: #fff; }
+td.path { word-break: break-all; min-width: 260px; }
+tr.VULNERABLE td { background: #f8c9c9; }
+tr.SAFE td { background: #cdeccd; }
+tr.UNKNOWN td { background: #ffe9a8; }
+tr.NO_WRAPPER td { background: #e6e6e6; }
+</style>
+</head>
+<body>
+<h1>phpxmlrpc scan (CVE-2026-160850)</h1>
+<p>Server: $host | Date: $(date '+%F %T') | Fixed version: $MIN_VERSION</p>
+<div class="wrap">
+<table>
+<tr><th>User</th><th>Domain</th><th>Component</th><th>Version</th><th>Status</th><th>Library path</th><th>Wrapper caller</th></tr>
+HTML
+    )
+}
+
+# Function    : write_html_row
+# Description : Append one finding to the report table
+# Arguments   : $1 - Status, $2..$8 - Cell values in column order
+# Returns     : 0
+write_html_row() {
+    local status="$1" cell index=0 row
+    shift
+    row="<tr class=\"$status\">"
+    for cell in "$@"; do
+        index=$((index + 1))
+        if ((index >= 6)); then
+            row+="<td class=\"path\">$(html_escape "$cell")</td>"
+        else
+            row+="<td>$(html_escape "$cell")</td>"
+        fi
+    done
+    printf '%s</tr>\n' "$row" >>"$OUTPUT_FILE"
+}
+
+# Function    : write_html_footer
+# Description : Close the table and add the totals
+# Arguments   : None
+# Returns     : 0
+write_html_footer() {
+    cat >>"$OUTPUT_FILE" <<HTML
+</table>
+</div>
+<p><strong>Vulnerable: $COUNT_VULN</strong> | Unknown: $COUNT_UNKNOWN | Old without Wrapper call: $COUNT_HIDDEN | Safe: $COUNT_SAFE</p>
+</body>
+</html>
+HTML
+}
+
+# Function    : publish_report
+# Description : Copy the report to the web root and make it readable
+# Arguments   : None
+# Returns     : 0 on success, 7 on failure
+publish_report() {
+    local target="$WEB_ROOT/${OUTPUT_FILE##*/}"
+    if [[ ! -d "$WEB_ROOT" ]]; then
+        echo_error "Web root not found: $WEB_ROOT"
+        return 7
+    fi
+    if [[ ! "$OUTPUT_FILE" -ef "$target" ]]; then
+        if [[ -e "$target" || -L "$target" ]]; then
+            echo_error "Web report already exists: $target"
+            return 7
+        fi
+        echo_info "Copying report to web root: $target"
+        cp -- "$OUTPUT_FILE" "$target" || {
+            echo_error "Failed to copy report to $target"
+            return 7
+        }
+    fi
+    chmod 755 -- "$OUTPUT_FILE" "$target" || {
+        echo_error "Failed to set permissions on the report"
+        return 7
+    }
+    echo_success "Web report: http://$(hostname)/${target##*/}"
+}
+
 # Function    : report_finding
-# Description : Print one finding and append it to the CSV report
+# Description : Print one finding and add it to the HTML report
 # Arguments   : $1 - User, $2 - Version file, $3 - Account home directory
 # Returns     : 0
 report_finding() {
-    local user="$1" file="$2" home="$3" version lib_root domain usage status line component seen
+    local user="$1" file="$2" home="$3" version lib_root domain status line component seen caller
     version=$(get_version "$file")
     lib_root="${file%/*}"
     lib_root="${lib_root%/*}"
@@ -230,31 +368,46 @@ report_finding() {
         grep -qaE 'class[[:space:]]+(xmlrpc_client|PhpXmlRpc)([^A-Za-z0-9_]|$)' "$file" || return 0
     fi
 
-    domain=$(get_domain "$file")
-    usage=$(detect_usage "$lib_root" "$home")
-    component=$(get_component "$file")
-    line="user=$user domain=$domain component=$component version=${version:-unknown} usage=$usage path=$file"
-    line="${line//[[:cntrl:]]/?}"
-
-    if [[ -z "$version" ]]; then
-        status="UNKNOWN"
-        COUNT_UNKNOWN=$((COUNT_UNKNOWN + 1))
-        echo_warning "[UNKNOWN] $line"
-    elif is_vulnerable "$version"; then
-        status="VULNERABLE"
-        COUNT_VULN=$((COUNT_VULN + 1))
-        seen="${VULN_COMPONENTS[$component]:-0}"
-        VULN_COMPONENTS[$component]=$((seen + 1))
-        echo_error "[VULNERABLE] $line"
-    else
+    if [[ -n "$version" ]] && ! is_vulnerable "$version"; then
         status="SAFE"
         COUNT_SAFE=$((COUNT_SAFE + 1))
-        echo_success "[SAFE] $line"
+        ((SHOW_ALL == 1)) || return 0
+        CALLER=""
+    else
+        find_wrapper_caller "$(get_site_root "$file" "$home")"
+        if [[ -z "$CALLER" ]]; then
+            status="NO_WRAPPER"
+            COUNT_HIDDEN=$((COUNT_HIDDEN + 1))
+            ((SHOW_ALL == 1)) || return 0
+        elif [[ -z "$version" ]]; then
+            status="UNKNOWN"
+        else
+            status="VULNERABLE"
+        fi
     fi
+    caller="${CALLER:--}"
+    domain=$(get_domain "$file")
+    component=$(get_component "$file")
+    line="user=$user domain=$domain component=$component version=${version:-unknown} path=$file caller=$caller"
+    line="${line//[[:cntrl:]]/?}"
 
-    file="${file//[[:cntrl:]]/?}"
-    printf '"%s","%s","%s","%s","%s","%s","%s","%s"\n' "$(hostname)" "$user" "$domain" \
-        "$component" "${version:-unknown}" "$status" "$usage" "${file//\"/\"\"}" >>"$OUTPUT_FILE"
+    case "$status" in
+        SAFE) echo_success "[SAFE] $line" ;;
+        NO_WRAPPER) echo_notice "[NO_WRAPPER] $line" ;;
+        UNKNOWN)
+            COUNT_UNKNOWN=$((COUNT_UNKNOWN + 1))
+            echo_warning "[UNKNOWN] $line"
+            ;;
+        VULNERABLE)
+            COUNT_VULN=$((COUNT_VULN + 1))
+            seen="${VULN_COMPONENTS[$component]:-0}"
+            VULN_COMPONENTS[$component]=$((seen + 1))
+            echo_error "[VULNERABLE] $line"
+            ;;
+    esac
+
+    write_html_row "$status" "$user" "$domain" "$component" "${version:-unknown}" \
+        "$status" "${file//[[:cntrl:]]/?}" "${caller//[[:cntrl:]]/?}"
 }
 
 # Function    : scan_user
@@ -286,6 +439,9 @@ main() {
                 show_help
                 return 0
                 ;;
+            --all)
+                SHOW_ALL=1
+                ;;
             --user=*)
                 ONLY_USER="${arg#*=}"
                 check_regex "$ONLY_USER" '^[a-z0-9_-]{1,32}$' || {
@@ -295,8 +451,8 @@ main() {
                 ;;
             --output=*)
                 OUTPUT_FILE="${arg#*=}"
-                check_regex "$OUTPUT_FILE" '^/[A-Za-z0-9._/-]+\.csv$' || {
-                    echo_error "Invalid output path (absolute .csv path required)"
+                check_regex "$OUTPUT_FILE" '^/[A-Za-z0-9._/-]+\.html$' || {
+                    echo_error "Invalid output path (absolute .html path required)"
                     return 2
                 }
                 ;;
@@ -308,7 +464,7 @@ main() {
     done
 
     require_root || return 4
-    for binary in find grep sed awk sort head xargs getent cut hostname mktemp; do
+    for binary in find grep sed awk cat date chmod cp sort head xargs getent cut hostname mktemp; do
         check_binary "$binary" || {
             echo_error "Missing dependency: $binary"
             return 3
@@ -330,7 +486,7 @@ main() {
         echo_error "Output file already exists: $OUTPUT_FILE"
         return 2
     fi
-    printf 'server,user,domain,component,version,status,usage,path\n' >"$OUTPUT_FILE" || {
+    write_html_header || {
         echo_error "Cannot create report file: $OUTPUT_FILE"
         return 7
     }
@@ -339,10 +495,13 @@ main() {
         scan_user "$user"
     done < <(list_users)
 
+    write_html_footer
+    publish_report
+
     log_separator
     show_component_summary
-    echo_info "Vulnerable: $COUNT_VULN | Safe: $COUNT_SAFE | Unknown: $COUNT_UNKNOWN"
-    echo_info "CSV report: $OUTPUT_FILE"
+    echo_info "Vulnerable: $COUNT_VULN | Unknown: $COUNT_UNKNOWN | Old without Wrapper call: $COUNT_HIDDEN | Safe: $COUNT_SAFE"
+    echo_info "HTML report: $OUTPUT_FILE"
 }
 
 trap cleanup EXIT
