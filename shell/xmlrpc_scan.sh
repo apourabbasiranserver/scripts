@@ -7,7 +7,7 @@ log_start
 # Description   : Read-only scan for phpxmlrpc copies on DirectAdmin/cPanel
 #                 servers (CVE-2026-160850, fixed in 4.11.8)
 # Author        : Iman
-# Version       : 3.2.0
+# Version       : 3.3.0
 # Date          : 2026-12-30
 # Inputs        : --user=NAME, --output=FILE, --all (all optional), -h|--help
 # Outputs       : Colored terminal report, HTML report (also copied to /var/www/html), Loader log
@@ -48,7 +48,7 @@ Options:
   --all            Also list safe copies and old copies without Wrapper calls.
   -h, --help       Show this help message.
 
-The caller column is the first application file that references the Wrapper.
+The caller column is the first application file that calls the Wrapper.
 
 Examples:
   bash phpxmlrpc_scan.sh
@@ -156,7 +156,11 @@ is_vulnerable() {
 is_library_file() {
     local file="$1" dir root
     case "${file##*/}" in
-        xmlrpc*.inc | xmlrpc*.inc.php) return 0 ;;
+        xmlrpc*.inc | xmlrpc*.inc.php | xmlrpc_wrappers.php | xmlrpcs.php) return 0 ;;
+        xmlrpc.php)
+            # WordPress also ships an xmlrpc.php, so check the content
+            grep -qaE 'class[[:space:]]+xmlrpc_client([^A-Za-z0-9_]|$)' "$file" && return 0
+            ;;
     esac
     [[ "$file" == */vendor/phpxmlrpc/* || -f "${file%/*}/PhpXmlRpc.php" ]] && return 0
     for dir in debugger demo demos tests; do
@@ -186,20 +190,33 @@ get_site_root() {
     printf '%s' "${root:-$home}"
 }
 
+# Function    : has_wrapper_call
+# Description : Check for a real call, ignoring comments and definitions
+# Arguments   : $1 - PHP file
+# Returns     : 0 if the file calls the Wrapper, 1 otherwise
+has_wrapper_call() {
+    local names='(wrapXmlrpcServer|wrapXmlrpcMethod|buildWrapMethodSource|buildClientWrapperCode|wrap_xmlrpc_server|wrap_xmlrpc_method|build_remote_method_wrapper_code)'
+    local lines
+    lines=$(grep -aE "${names}[[:space:]]*\(" "$1" 2>/dev/null |
+        grep -avE '^[[:space:]]*(\*|//|#|/\*)' |
+        grep -avE "function[[:space:]]+&?[[:space:]]*${names}") || true
+    [[ -n "$lines" ]]
+}
+
 # Function    : find_wrapper_caller
-# Description : Set CALLER to the first application file using the Wrapper
+# Description : Set CALLER to the first application file calling the Wrapper
 # Arguments   : $1 - Site root
 # Returns     : 0 (CALLER is empty when nothing is found)
 find_wrapper_caller() {
     local root="$1" hit
-    local pattern='wrapXmlrpc(Server|Method)|buildWrapMethodSource|buildClientWrapperCode|wrap_xmlrpc_(server|method)|build_remote_method_wrapper_code|PhpXmlRpc\\(Wrapper|\{[^}]*Wrapper)'
+    local pattern='(wrapXmlrpc(Server|Method)|buildWrapMethodSource|buildClientWrapperCode|wrap_xmlrpc_(server|method)|build_remote_method_wrapper_code)[[:space:]]*\('
     if [[ -n "${CALLER_CACHE[$root]+set}" ]]; then
         CALLER="${CALLER_CACHE[$root]}"
         return 0
     fi
     CALLER=""
     while IFS= read -r -d '' hit; do
-        if ! is_library_file "$hit"; then
+        if ! is_library_file "$hit" && has_wrapper_call "$hit"; then
             CALLER="$hit"
             break
         fi
@@ -424,7 +441,7 @@ scan_user() {
     echo_log_only "Scanning user=$user home=$home"
     while IFS= read -r -d '' file; do
         report_finding "$user" "$file" "$home"
-    done < <(find "$home" -type f \( -name 'PhpXmlRpc.php' -o -name 'xmlrpc.inc' -o -name 'xmlrpc.inc.php' \) -print0 2>/dev/null)
+    done < <(find "$home" -type f \( -name 'PhpXmlRpc.php' -o -name 'xmlrpc.inc' -o -name 'xmlrpc.inc.php' -o -name 'xmlrpc.php' \) -print0 2>/dev/null)
 }
 
 # Function    : main
