@@ -46,7 +46,6 @@ Frequently used scripts. Every command below runs the script directly from the r
 | [rclocal-aapanel-Hetzner.sh](shell/rclocal-aapanel-Hetzner.sh) | First-boot script for Hetzner servers with aaPanel. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/rclocal-aapanel-Hetzner.sh)` |
 | [setup_php_standard.sh](shell/setup_php_standard.sh) | Applies the TSL3 standard PHP profile (sonic, wp or linux) to CloudLinux PHP Selector: merges the profile into /etc/cl.selector/global_php.ini, aligns the selectable value lists in /etc/cl.selector/php.conf and applies the result to every alt-php version. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/setup_php_standard.sh)` |
 | [update_kernel_check.sh](shell/update_kernel_check.sh) | Updates all packages (dnf or apt), reports update errors, lists installed kernels, the running kernel and the default kernel after reboot, checks /boot free space and the health of the latest installed kernel, then advises on a reboot. | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/update_kernel_check.sh)` |
-| [xmlrpc_scan.sh](shell/xmlrpc_scan.sh) | Read-only scan for phpxmlrpc copies on DirectAdmin/cPanel servers (CVE-2026-160850, fixed in 4.11.8). | `bash <(curl -fsS https://git.greenweb.ir/tsl3/scripts/-/raw/main/shell/xmlrpc_scan.sh)` |
 
 ### shell/backup
 
